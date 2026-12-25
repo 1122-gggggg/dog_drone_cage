@@ -1,0 +1,3 @@
+[submodule "wulai-sfm-localization"]
+	path = wulai-sfm-localization
+	url = https://github.com/1122-gggggg/wulai-sfm-localization
