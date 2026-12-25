@@ -1,0 +1,5 @@
+__pycache__/
+# downloaded from Google Drive or generated, never committed
+/data
+/videos
+/stream_viewer/

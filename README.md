@@ -1,1 +1,55 @@
 # dog_drone_cage
+
+養殖箱網的空拍機＋機器狗（Unitree Go2）定位：用空拍影片建地圖，定位兩台相機，在網頁上按時間同步播放。
+建圖與定位使用 [wulai-sfm-localization](https://github.com/1122-gggggg/wulai-sfm-localization)（submodule，固定版本）。
+
+## 取得
+
+```bash
+git clone --recurse-submodules https://github.com/1122-gggggg/dog_drone_cage
+cd dog_drone_cage
+bash wulai-sfm-localization/mapping/安裝.sh      # 安裝引擎（含 EDM），之後的指令都用它的 Python
+PY=wulai-sfm-localization/mapping/third_party/envs/engine/bin/python
+```
+
+地圖、定位檔、權重與影片打包成 `dog_drone_cage_files.zip`，放在
+[Google Drive](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)。
+**安裝完成後**才在 repo 根目錄解壓（先解壓會讓安裝程式把 EDM 裝錯位置）：
+
+```bash
+unzip -o dog_drone_cage_files.zip -d .
+```
+
+| zip 內路徑 | 內容 |
+|---|---|
+| `data/` | 空拍與機器狗的定位地圖、稠密點雲、逐幀定位結果、兩張地圖的對齊 |
+| `videos/` | 空拍 `P2560256.MP4`、`機器狗同時.mp4` |
+| `wulai-sfm-localization/…` | BoQ 與 EDM 權重 |
+
+## 使用
+
+```bash
+$PY stream_viewer.py --port 8020        # http://127.0.0.1:8020/
+$PY localize.py drone                   # 重新定位（依影片實際速度執行）
+$PY localize.py dog
+$PY align_dog.py                        # 重算機器狗地圖到空拍地圖的對齊
+$PY sync_videos.py                      # 由狗畫面裡的空拍機重算兩支影片的時間差
+```
+
+從影片重建地圖（完成後 `localize.py` 在 `data/site_export/` 不存在時會自動匯出場域）：
+
+```bash
+M=wulai-sfm-localization/mapping
+$M/run.sh <只放空拍影片的資料夾> --intrinsics calib/drone_camera.json --out data/out --name cage --dense
+$M/run.sh <只放機器狗影片的資料夾> --intrinsics calib/go2_camera.json --out data/out_dog --name dog
+```
+
+重建後需要重新點選浮筒（`align_dog.py` 裡的像素座標對應目前這兩支影片）。
+
+## 做法與限制
+
+- 機器狗在甲板高度，直接用空拍地圖定位是 0%（4287 幀全部 LOST），所以先用狗自己的影片建圖定位，
+  再用兩邊都看得到的浮筒算出兩張地圖的相似變換。
+- 空拍機是用建圖用的同一支影片定位，成功率不代表精度；機器狗位置沒有外部量測可比對。
+- `calib/`：兩台相機內參；`go2_camera.json` 另含相機到機身的外參（Unitree URDF）。
+- 路徑可用環境變數覆蓋：`CAGE_DATA`、`CAGE_VIDEOS`、`CAGE_WULAI`、`CAGE_EDM`。

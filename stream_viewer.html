@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>箱網雙相機串流定位</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0b1016; color: #e6edf3; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: grid; grid-template-rows: minmax(0,1fr) auto; overflow: hidden; }
+    main { min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) minmax(360px,38vw); }
+    #mapPanel { position: relative; min-width: 0; min-height: 0; }
+    #map { width: 100%; height: 100%; display: block; touch-action: none; }
+    #legend { position: absolute; left: 12px; top: 10px; padding: 8px 10px; border: 1px solid #2c3b4c; border-radius: 8px; background: #0b1016cc; font-size: 12px; line-height: 1.8; }
+    .swatch { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
+    #side { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-left: 1px solid #263241; }
+    figure { margin: 0; }
+    figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding-bottom: 3px; }
+    .screen { position: relative; }
+    video { display: block; width: 100%; max-height: 36vh; background: #000; border-radius: 6px; object-fit: contain; }
+    .blank { position: absolute; inset: 0; display: none; place-items: center; background: #000; border-radius: 6px; color: #8fa4b9; font-size: 14px; }
+    .pose { font: 12px/1.5 ui-monospace, monospace; color: #b8c7d6; padding-top: 3px; }
+    footer { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 9px 14px; background: #111923; font-size: 13px; }
+    button, select, input[type="number"] { color: #e6edf3; background: #1b2837; border: 1px solid #35485c; border-radius: 6px; padding: 5px 10px; }
+    input[type="number"] { width: 90px; }
+    input[type="range"] { flex: 1 1 200px; accent-color: #35d0ba; }
+    #error { display: none; position: absolute; inset: 20px; padding: 20px; color: #ff9b9b; background: #241416; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <main>
+    <section id="mapPanel">
+      <canvas id="map"></canvas>
+      <div id="legend">
+        <div><span class="swatch" style="background:#ff2020"></span>空拍機（相機圖樣：畫面框，紅線為最近 8 秒路徑）</div>
+        <div><span class="swatch" style="background:#ff2020"></span>機器狗（灰色 Go2，紅箭頭為朝向，紅線為最近 8 秒路徑）</div>
+        <div>點雲：空拍稠密建圖（GlueMap，11/05）</div>
+        <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
+        <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
+      </div>
+      <div id="error"></div>
+    </section>
+    <aside id="side">
+      <figure>
+        <figcaption><b style="color:#ff5050">空拍機</b><span id="droneClock"></span></figcaption>
+        <div class="screen">
+          <video id="drone" src="/drone.mp4" muted playsinline preload="auto"></video>
+          <div class="blank" id="droneBlank"></div>
+        </div>
+        <div class="pose" id="dronePose">—</div>
+      </figure>
+      <figure>
+        <figcaption><b style="color:#ff5050">機器狗</b><span id="dogClock"></span></figcaption>
+        <div class="screen">
+          <video id="dog" src="/dog.mp4" muted playsinline preload="auto"></video>
+          <div class="blank" id="dogBlank"></div>
+        </div>
+        <div class="pose" id="dogPose">—</div>
+      </figure>
+      <div class="pose">兩支影片用機器狗畫面中拍到的空拍機對時（機器狗於空拍開始後 54.3 秒開錄）。可用「機器狗偏移」再微調。</div>
+    </aside>
+  </main>
+  <footer>
+    <button id="play">播放</button>
+    <input id="timeline" type="range" min="0" step="0.05" value="0" aria-label="時間">
+    <span id="time"></span>
+    <select id="rate" aria-label="播放速度">
+      <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+      <option value="2">2×</option><option value="4">4×</option>
+    </select>
+    <label>機器狗偏移(秒) <input id="offset" type="number" step="1" value="0"></label>
+    <button id="site">作業區</button>
+    <button id="top">俯視</button>
+    <button id="viewDog">看機器狗</button>
+    <label><input id="follow" type="checkbox"> 跟隨空拍機</label>
+    <label><input id="followDog" type="checkbox"> 跟隨機器狗</label>
+    <label><input id="dogCloud" type="checkbox"> 機器狗點雲</label>
+    <span id="status">載入中…</span>
+  </footer>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const canvas = $('map'), videos = { drone: $('drone'), dog: $('dog') };
+const gl = canvas.getContext('webgl2', { antialias: true });
+const colours = { drone: [1, 0.12, 0.12, 1], dog: [1, 0.12, 0.12, 1] };
+let scene, renderer, view, clock = 0, playing = false, last = null;
+
+function fail(message) {
+  $('status').textContent = '錯誤';
+  $('error').style.display = 'block';
+  $('error').textContent = message;
+  console.error(message);
+}
+
+const add = (a, b) => a.map((v, i) => v + b[i]);
+const sub = (a, b) => a.map((v, i) => v - b[i]);
+const scale = (a, s) => a.map((v) => v * s);
+const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const norm = (a) => { const n = Math.hypot(...a) || 1; return scale(a, 1 / n); };
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const deg = (r) => r * 180 / Math.PI;
+
+function perspective(fov, aspect, near, far) {
+  const f = 1 / Math.tan(fov / 2), nf = 1 / (near - far);
+  return [f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0];
+}
+function lookAt(eye, target, up) {
+  const z = norm(sub(eye, target)), x = norm(cross(up, z)), y = cross(z, x);
+  return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,eye),-dot(y,eye),-dot(z,eye),1];
+}
+function multiply(a, b) {
+  const out = new Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
+    out[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
+  return out;
+}
+
+// time inside one camera's own video for the shared clock
+const timeOf = (name) => clock - scene.cameras[name].start - (name === 'dog' ? Number($('offset').value || 0) : 0);
+const inVideo = (name) => { const t = timeOf(name); return t >= 0 && t <= scene.cameras[name].duration; };
+
+// pose row: [t, cx, cy, cz, qx, qy, qz, qw] (quaternion camera-from-world), the dog's rows also
+// [gait metres, speed]; null when not localized
+function poseAt(name, t) {
+  const poses = scene.cameras[name].poses;
+  if (!poses.length) return null;
+  let lo = 0, hi = poses.length - 1;
+  if (t <= poses[0][0]) hi = 0; else if (t >= poses[hi][0]) lo = hi;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (poses[mid][0] <= t) lo = mid; else hi = mid; }
+  const a = poses[lo], b = poses[hi];
+  if (Math.min(Math.abs(t - a[0]), Math.abs(t - b[0])) > 0.5) return null;
+  const w = hi === lo ? 0 : clamp((t - a[0]) / (b[0] - a[0]), 0, 1);
+  const sign = dot(a.slice(4, 8), b.slice(4, 8)) < 0 ? -1 : 1;
+  const [x, y, z, s] = norm([4,5,6,7].map((i) => a[i] * (1 - w) + sign * b[i] * w));
+  const [gait, speed] = [8,9].map((i) => (a[i] ?? 0) * (1 - w) + (b[i] ?? 0) * w);
+  // rows of R are the camera right, down and forward axes in the world
+  const R = [
+    [1-2*(y*y+z*z), 2*(x*y-z*s), 2*(x*z+y*s)],
+    [2*(x*y+z*s), 1-2*(x*x+z*z), 2*(y*z-x*s)],
+    [2*(x*z-y*s), 2*(y*z+x*s), 1-2*(x*x+y*y)],
+  ];
+  return { c: [1,2,3].map((i) => a[i] * (1 - w) + b[i] * w), R, gait, speed };
+}
+
+function program(vertex, fragment) {
+  const p = gl.createProgram();
+  for (const [type, text] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, text); gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(p, shader);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+function makeLines() {
+  const p = program(`#version 300 es
+    in vec3 aPosition; uniform mat4 uViewProj;
+    void main() { gl_Position = uViewProj * vec4(aPosition, 1.0); }`,
+  `#version 300 es
+    precision mediump float; uniform vec4 uColor; out vec4 outColor;
+    void main() { outColor = uColor; }`);
+  return { program: p, vao: gl.createVertexArray(), buffer: gl.createBuffer(),
+    viewProj: gl.getUniformLocation(p, 'uViewProj'), color: gl.getUniformLocation(p, 'uColor'),
+    position: gl.getAttribLocation(p, 'aPosition') };
+}
+
+function drawLine(data, mode, colour, viewProj) {
+  if (data.length < 6) return;
+  const r = renderer.lines;
+  gl.useProgram(r.program); gl.bindVertexArray(r.vao); gl.bindBuffer(gl.ARRAY_BUFFER, r.buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(r.position); gl.vertexAttribPointer(r.position, 3, gl.FLOAT, false, 0, 0);
+  gl.uniformMatrix4fv(r.viewProj, false, new Float32Array(viewProj));
+  gl.uniform4fv(r.color, colour);
+  gl.drawArrays(mode, 0, data.length / 3);
+}
+
+function makeMeshProgram() {
+  const p = program(`#version 300 es
+    in vec3 aPosition; in vec3 aNormal; uniform mat4 uViewProj; uniform mat4 uModel; out vec3 vNormal;
+    void main() { gl_Position = uViewProj * uModel * vec4(aPosition, 1.0); vNormal = mat3(uModel) * aNormal; }`,
+  `#version 300 es
+    precision mediump float; in vec3 vNormal; uniform vec3 uColor; out vec4 outColor;
+    void main() {
+      float light = 0.45 + 0.55 * abs(dot(normalize(vNormal), normalize(vec3(0.3, -0.5, 0.8))));
+      outColor = vec4(uColor * light, 1.0);
+    }`);
+  return { program: p, viewProj: gl.getUniformLocation(p, 'uViewProj'), model: gl.getUniformLocation(p, 'uModel'),
+    color: gl.getUniformLocation(p, 'uColor'), position: gl.getAttribLocation(p, 'aPosition'),
+    normal: gl.getAttribLocation(p, 'aNormal') };
+}
+
+// a part is one colour: flat list of triangle vertices in the model's own frame
+function makePart(mesh, colour, triangles) {
+  const data = [];
+  for (let i = 0; i < triangles.length; i += 3) {
+    const [a, b, c] = triangles.slice(i, i + 3), n = norm(cross(sub(b, a), sub(c, a)));
+    for (const v of [a, b, c]) data.push(...v, ...n);
+  }
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(mesh.position); gl.vertexAttribPointer(mesh.position, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(mesh.normal); gl.vertexAttribPointer(mesh.normal, 3, gl.FLOAT, false, 24, 12);
+  return { vao, colour, count: triangles.length };
+}
+
+const quad = (a, b, c, d) => [a, b, c, a, c, d];
+
+function box([x, y, z], [hx, hy, hz]) {
+  const p = (i, j, k) => [x + i * hx, y + j * hy, z + k * hz];
+  return [-1, 1].flatMap((s) => [
+    ...quad(p(s,-1,-1), p(s,1,-1), p(s,1,1), p(s,-1,1)),
+    ...quad(p(-1,s,-1), p(1,s,-1), p(1,s,1), p(-1,s,1)),
+    ...quad(p(-1,-1,s), p(1,-1,s), p(1,1,s), p(-1,1,s)),
+  ]);
+}
+
+// cylinder from a to b with end caps
+function tube(a, b, radius, sides = 10) {
+  const axis = norm(sub(b, a)), u = norm(cross(axis, Math.abs(axis[2]) < 0.9 ? [0,0,1] : [1,0,0])), v = cross(axis, u);
+  const ring = (end, i) => {
+    const angle = i / sides * 2 * Math.PI;
+    return add(end, add(scale(u, radius * Math.cos(angle)), scale(v, radius * Math.sin(angle))));
+  };
+  return Array.from({ length: sides }, (_, i) => [
+    ...quad(ring(a, i), ring(a, i + 1), ring(b, i + 1), ring(b, i)),
+    a, ring(a, i + 1), ring(a, i), b, ring(b, i), ring(b, i + 1),
+  ]).flat();
+}
+
+// Quadruped in metres: x forward, y left, z up, origin at the front camera lens (feet 0.375 below).
+// The URDF puts that lens at (0.327, 0, 0.043) from the robot base, the middle of the torso.
+const FEET = 0.375;
+const TRAIL_S = 8;  // seconds of each camera's path kept on screen
+function makeDog(mesh) {
+  const legs = [-0.15, -0.52].flatMap((x) => [-1, 1].map((side) => {
+    const joint = (dx, z) => [x + dx, side * 0.14, z];
+    const hip = joint(0, -0.043), knee = joint(-0.11, -0.19), foot = joint(0, -0.35);
+    return {
+      hip, knee, offset: (x > -0.3) === (side > 0) ? 0 : Math.PI,  // diagonal pairs step together
+      thigh: makePart(mesh, [0.62, 0.63, 0.66], tube(hip, knee, 0.034)),
+      calf: makePart(mesh, [0.5, 0.51, 0.54], tube(knee, foot, 0.019)),
+      toe: makePart(mesh, [0.22, 0.22, 0.24], tube(foot, joint(0, -FEET), 0.026)),
+    };
+  }));
+  // Go2: grey, with the lidar dome under the front of the head
+  const body = [
+    makePart(mesh, [0.56, 0.57, 0.6], [...box([-0.327, 0, -0.033], [0.217, 0.09, 0.057]), ...box([-0.06, 0, 0], [0.052, 0.065, 0.052])]),
+    makePart(mesh, [0.7, 0.71, 0.74], box([-0.34, 0, 0.038], [0.17, 0.07, 0.016])),
+    makePart(mesh, [0.34, 0.35, 0.38], [-0.15, -0.52].flatMap((x) => [-1, 1].flatMap((side) => tube([x, side * 0.085, -0.043], [x, side * 0.165, -0.043], 0.048)))),
+    makePart(mesh, [0.16, 0.17, 0.19], [...box([-0.004, 0, 0], [0.008, 0.03, 0.022]), ...tube([-0.03, 0, -0.085], [-0.03, 0, -0.052], 0.036)]),
+  ];
+  return { body, legs };
+}
+
+// small heading arrow just ahead of the head, in screen pixels in the dog's frame
+function makeArrow(mesh, colour) {
+  const tip = [34, 0, 0], ring = (i) => [22, 7 * Math.cos(i / 10 * 2 * Math.PI), 7 * Math.sin(i / 10 * 2 * Math.PI)];
+  const head = Array.from({ length: 10 }, (_, i) => [ring(i), ring(i + 1), tip, ring(i + 1), ring(i), [22, 0, 0]]).flat();
+  return [makePart(mesh, colour, [...tube([8, 0, 0], [22, 0, 0], 2.4), ...head])];
+}
+
+// rotation about the model's lateral axis through a joint
+function swing(angle, pivot) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return [c,0,-s,0, 0,1,0,0, s,0,c,0,
+    pivot[0] - c * pivot[0] - s * pivot[2], 0, pivot[2] + s * pivot[0] - c * pivot[2], 1];
+}
+
+function drawDog(dog, model, pose, viewProj) {
+  drawParts(renderer.dog.body, model, viewProj);
+  const stride = clamp(pose.speed / 0.25, 0, 1), phase = pose.gait / 0.32 * 2 * Math.PI;
+  for (const leg of dog.legs) {
+    const p = phase + leg.offset;
+    const thigh = multiply(model, swing(0.35 * stride * Math.sin(p), leg.hip));
+    const calf = multiply(thigh, swing(-0.6 * stride * Math.max(0, -Math.cos(p)), leg.knee));
+    drawParts([leg.thigh], thigh, viewProj);
+    drawParts([leg.calf, leg.toe], calf, viewProj);
+  }
+}
+
+// The localizer view's camera symbol (operator_rendering.py) without its arrow: position dot and a
+// 16:9 picture plane turned with the camera's full attitude, joined by the gaze line. Built in
+// screen pixels in camera coordinates (x right, y down, z forward); the model matrix sets their size.
+function makeGlyph(mesh, [tx, ty], colour, width) {
+  const k = width / 44, gap = 16 * k;
+  const hw = width / 2, hh = hw * ty / tx, edge = 4 * k, depth = 9 * k;
+  const ring = (w, h, z) => [[-w,-h,z],[w,-h,z],[w,h,z],[-w,h,z]];
+  const band = (a, b) => a.flatMap((c, i) => quad(c, a[(i + 1) % 4], b[(i + 1) % 4], b[i]));
+  // the border is a slab, so it keeps some body when seen edge-on
+  const [outer, inner, outerBack, innerBack] = [gap, gap + depth].flatMap((z) => [ring(hw, hh, z), ring(hw - edge, hh - edge, z)]);
+  const frame = [...band(outer, inner), ...band(outerBack, innerBack), ...band(outer, outerBack), ...band(inner, innerBack)];
+  const r = 4.5 * k, dotFaces = [-1, 1].flatMap((i) => [-1, 1].flatMap((j) => [-1, 1].flatMap((l) => [[i*r,0,0],[0,j*r,0],[0,0,l*r]])));
+  return [
+    makePart(mesh, scale(colour, 0.45), quad(...ring(hw - edge, hh - edge, gap + depth / 2))),
+    makePart(mesh, colour, [...frame, ...dotFaces]),
+    makePart(mesh, [1, 1, 1], tube([0, 0, 0], [0, 0, gap], 1.1 * k)),
+  ];
+}
+
+function drawParts(parts, model, viewProj) {
+  const mesh = renderer.mesh;
+  gl.useProgram(mesh.program);
+  gl.uniformMatrix4fv(mesh.viewProj, false, new Float32Array(viewProj));
+  gl.uniformMatrix4fv(mesh.model, false, new Float32Array(model));
+  for (const part of parts) {
+    gl.bindVertexArray(part.vao); gl.uniform3fv(mesh.color, part.colour);
+    gl.drawArrays(gl.TRIANGLES, 0, part.count);
+  }
+}
+
+function loadCloud(buffer) {
+  const header = new TextDecoder('ascii').decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 4096)));
+  const marker = 'end_header\n', markerAt = header.indexOf(marker);
+  const count = Number(header.match(/element vertex (\d+)/)?.[1]);
+  if (markerAt < 0 || !Number.isSafeInteger(count) || count <= 0) throw new Error('PLY 標頭無效');
+  const start = markerAt + marker.length, record = 15;  // float xyz + uchar rgb
+  if (start + count * record > buffer.byteLength) throw new Error('PLY 資料截斷');
+  // WebGL needs a stride that is a multiple of the float size, so pad each vertex to 16 bytes
+  const source = new Uint8Array(buffer, start, count * record), vertices = new Uint8Array(count * 16);
+  for (let i = 0, from = 0, to = 0; i < count; i++, to += 1) {
+    for (let k = 0; k < record; k++) vertices[to++] = source[from++];
+  }
+  const p = program(`#version 300 es
+    in vec3 aPosition; in vec3 aColor; uniform mat4 uViewProj; uniform float uSize; out vec3 vColor;
+    void main() {
+      gl_Position = uViewProj * vec4(aPosition, 1.0);
+      gl_PointSize = clamp(uSize / gl_Position.w, 1.0, 4.0);
+      vColor = aColor;
+    }`,
+  `#version 300 es
+    precision mediump float; in vec3 vColor; out vec4 outColor;
+    void main() { outColor = vec4(vColor, 1.0); }`);
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+  const position = gl.getAttribLocation(p, 'aPosition'), colour = gl.getAttribLocation(p, 'aColor');
+  gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 16, 0);
+  gl.enableVertexAttribArray(colour); gl.vertexAttribPointer(colour, 3, gl.UNSIGNED_BYTE, true, 16, 12);
+  return { program: p, vao, count, viewProj: gl.getUniformLocation(p, 'uViewProj'), size: gl.getUniformLocation(p, 'uSize') };
+}
+
+// keep each video on the shared clock; outside its recording it is blanked
+function syncVideos() {
+  for (const [name, video] of Object.entries(videos)) {
+    const inside = inVideo(name), t = timeOf(name);
+    const blank = $(name + 'Blank');
+    blank.style.display = inside ? 'none' : 'grid';
+    if (!inside) blank.textContent = t < 0 ? `尚未開始錄影（${(-t).toFixed(0)} 秒後）` : '錄影已結束';
+    if (!Number.isFinite(video.duration)) continue;
+    const target = clamp(t, 0, video.duration - 0.05);
+    video.playbackRate = Number($('rate').value);
+    const tolerance = playing && inside ? 0.25 * video.playbackRate : 0.02;
+    if (!video.seeking && Math.abs(video.currentTime - target) > tolerance) video.currentTime = target;
+    if (playing && inside && video.paused) video.play().catch((e) => { $('status').textContent = '影片無法播放：' + e.message; });
+    if (!(playing && inside) && !video.paused) video.pause();
+  }
+}
+
+const wall = (seconds) => {
+  const [h, m, s] = scene.clock.split(':').map(Number);
+  const total = h * 3600 + m * 60 + s + Math.floor(seconds);
+  return [total / 3600, (total % 3600) / 60, total % 60].map((v) => String(Math.floor(v)).padStart(2, '0')).join(':');
+};
+
+function setPlaying(value) {
+  playing = value;
+  $('play').textContent = value ? '暫停' : '播放';
+  $('status').textContent = value ? '串流播放中' : '已暫停';
+}
+
+function preset(name) {
+  if (name === 'dog') {
+    const pose = inVideo('dog') && poseAt('dog', timeOf('dog'));
+    if (!pose) { $('status').textContent = '此刻機器狗沒有定位結果'; return; }
+    const heading = Math.atan2(pose.R[2][1], pose.R[2][0]);
+    view = { target: sub(pose.c, [0.33 * Math.cos(heading), 0.33 * Math.sin(heading), 0.1]), distance: 2.6, yaw: heading + 1.1, pitch: 0.35 };
+  } else view = { target: scene.focus, distance: 34, yaw: -0.55, pitch: 0.75 };
+}
+
+function drawCamera(name, viewProj) {
+  const camera = scene.cameras[name], t = timeOf(name), label = $(name + 'Pose');
+  $(name + 'Clock').textContent = inVideo(name) ? `${wall(clock)}　影片 ${t.toFixed(1)} s` : wall(clock);
+  if (name === 'drone') {  // the dog's path is drawn on the deck by drawBodies
+    const trail = camera.poses.filter((row) => row[0] <= t && row[0] > t - TRAIL_S).flatMap((row) => row.slice(1, 4));
+    drawLine(trail, gl.LINE_STRIP, colours[name], viewProj);
+  }
+  const pose = inVideo(name) ? poseAt(name, t) : null;
+  if (!pose) { label.textContent = inVideo(name) ? '此刻定位遺失' : '—'; return null; }
+  const forward = pose.R[2], azimuth = (deg(Math.atan2(forward[0], forward[1])) + 360) % 360;
+  label.textContent = `東 ${pose.c[0].toFixed(2)}　北 ${pose.c[1].toFixed(2)}　高 ${pose.c[2].toFixed(2)} m` +
+    (name === 'dog' ? `　速度 ${pose.speed.toFixed(2)} m/s` : '') +
+    `　方位 ${azimuth.toFixed(1)}°　俯仰 ${deg(Math.asin(clamp(forward[2], -1, 1))).toFixed(1)}°`;
+  return pose;
+}
+
+// a path lying flat, drawn as a strip of the given width
+function ribbon(points, width, colour, viewProj) {
+  const data = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i], dx = b[0] - a[0], dy = b[1] - a[1], n = Math.hypot(dx, dy);
+    if (n < 1e-4) continue;
+    const ox = -dy / n * width / 2, oy = dx / n * width / 2;
+    data.push(...quad([a[0]+ox, a[1]+oy, a[2]], [a[0]-ox, a[1]-oy, a[2]], [b[0]-ox, b[1]-oy, b[2]], [b[0]+ox, b[1]+oy, b[2]]).flat());
+  }
+  drawLine(data, gl.TRIANGLES, colour, viewProj);
+}
+
+// cameras and bodies, drawn over the cloud so it cannot bury them; pixel(p) = metres per screen pixel at p
+function drawBodies(drone, dog, viewProj, pixel) {
+  if (drone) drawLine([...drone.c, drone.c[0], drone.c[1], 0], gl.LINES, colours.drone, viewProj);  // drop line
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  const t = timeOf('dog');
+  const recent = scene.cameras.dog.poses.filter((row) => row[0] <= t && row[0] > t - TRAIL_S);  // older path clears itself
+  if (recent.length) {
+    const floor = (row) => [row[1], row[2], row[3] - FEET];
+    ribbon(recent.map(floor), pixel(recent.at(-1).slice(1, 4)) * 4, colours.dog, viewProj);
+  }
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  if (drone) {
+    const [right, down, forward] = drone.R, u = pixel(drone.c);
+    drawParts(renderer.droneGlyph, [...scale(right, u), 0, ...scale(down, u), 0, ...scale(forward, u), 0, ...drone.c, 1], viewProj);
+  }
+  if (dog) {
+    // full attitude: base x = camera forward, y = -camera right, z = -camera down (URDF extrinsic).
+    // Seen from far away the body is enlarged so it stays readable, keeping its feet on the deck.
+    const [right, down, forward] = dog.R, k = clamp(100 * pixel(dog.c) / 0.6, 1, 2.5);
+    const lens = sub(dog.c, scale(down, FEET * (k - 1)));
+    drawDog(renderer.dog, [...scale(forward, k), 0, ...scale(right, -k), 0, ...scale(down, -k), 0, ...lens, 1], dog, viewProj);
+    const u = pixel(lens);
+    drawParts(renderer.arrow, [...scale(forward, u), 0, ...scale(right, -u), 0, ...scale(down, -u), 0, ...lens, 1], viewProj);
+  }
+}
+
+function render(now) {
+  requestAnimationFrame(render);
+  if (playing) {
+    if (last !== null) clock += (now - last) / 1000 * Number($('rate').value);
+    const end = Number($('timeline').max);
+    if (clock >= end) { clock = end; setPlaying(false); }
+  }
+  last = now;
+  syncVideos();
+  const dpr = Math.min(devicePixelRatio || 1, 1.5);
+  const width = Math.round(canvas.clientWidth * dpr), height = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  gl.viewport(0, 0, width, height); gl.clearColor(0.031, 0.051, 0.071, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  const followed = $('follow').checked ? 'drone' : $('followDog').checked ? 'dog' : null;
+  const following = followed && inVideo(followed) && poseAt(followed, timeOf(followed));
+  if (following) view.target = following.c;
+  const eye = add(view.target, scale([Math.cos(view.pitch)*Math.cos(view.yaw), Math.cos(view.pitch)*Math.sin(view.yaw), Math.sin(view.pitch)], view.distance));
+  const viewProj = multiply(perspective(Math.PI/4, width / Math.max(height, 1), 0.3, 1500), lookAt(eye, view.target, [0, 0, 1]));
+  const pixel = (p) => 2 * Math.hypot(...sub(p, eye)) * Math.tan(Math.PI / 8) / Math.max(canvas.clientHeight, 1);
+
+  for (const c of $('dogCloud').checked ? [renderer.cloud, renderer.dogCloud] : [renderer.cloud]) {
+    gl.useProgram(c.program); gl.bindVertexArray(c.vao); gl.uniformMatrix4fv(c.viewProj, false, new Float32Array(viewProj));
+    gl.uniform1f(c.size, height * 0.038);  // about one 2.5 cm voxel on screen
+    gl.drawArrays(gl.POINTS, 0, c.count);
+  }
+
+  const drone = drawCamera('drone', viewProj), dog = drawCamera('dog', viewProj);
+  drawBodies(drone, dog, viewProj, pixel);
+  if (document.activeElement !== $('timeline')) $('timeline').value = clock;
+  $('time').textContent = `${wall(clock)}（${clock.toFixed(1)} s）`;
+}
+
+function bindControls() {
+  $('play').onclick = () => { if (!playing && clock >= Number($('timeline').max)) clock = 0; setPlaying(!playing); };
+  $('timeline').oninput = (e) => { clock = Number(e.target.value); };
+  $('site').onclick = () => preset('site');
+  $('top').onclick = () => { view.pitch = 1.5; view.yaw = -Math.PI / 2; };
+  $('viewDog').onclick = () => { $('follow').checked = false; $('followDog').checked = true; preset('dog'); };
+  $('follow').onchange = () => { if ($('follow').checked) $('followDog').checked = false; };
+  $('followDog').onchange = () => { if ($('followDog').checked) $('follow').checked = false; };
+  $('site').addEventListener('click', () => { $('follow').checked = $('followDog').checked = false; });
+  let drag = null;
+  canvas.oncontextmenu = (e) => e.preventDefault();
+  canvas.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 }; canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.pan) {
+      const right = [-Math.sin(view.yaw), Math.cos(view.yaw), 0];
+      const up = cross([Math.cos(view.pitch)*Math.cos(view.yaw), Math.cos(view.pitch)*Math.sin(view.yaw), Math.sin(view.pitch)], right);
+      view.target = add(view.target, add(scale(right, -dx*view.distance/canvas.clientHeight), scale(up, -dy*view.distance/canvas.clientHeight)));
+    } else { view.yaw -= dx*0.006; view.pitch = clamp(view.pitch + dy*0.006, -1.5, 1.5); }
+  };
+  canvas.onpointerup = () => { drag = null; };
+  canvas.onwheel = (e) => { e.preventDefault(); view.distance = clamp(view.distance*Math.exp(e.deltaY*0.001), 1.5, 500); };
+}
+
+async function init() {
+  if (!gl) { fail('需要支援 WebGL 2 的瀏覽器'); return; }
+  try {
+    const responses = await Promise.all(['/scene.json', '/cloud.ply', '/dog_cloud.ply'].map((url) => fetch(url)));
+    if (responses.some((r) => !r.ok)) throw new Error('地圖資料載入失敗');
+    const [sceneResponse, cloudResponse, dogCloudResponse] = responses;
+    scene = await sceneResponse.json();
+    const mesh = makeMeshProgram();
+    renderer = { cloud: loadCloud(await cloudResponse.arrayBuffer()), lines: makeLines(), mesh, dog: makeDog(mesh),
+      dogCloud: loadCloud(await dogCloudResponse.arrayBuffer()),
+      droneGlyph: makeGlyph(mesh, scene.cameras.drone.tan, colours.drone.slice(0, 3), 52),
+      arrow: makeArrow(mesh, colours.dog.slice(0, 3)) };
+    $('timeline').max = Math.max(...Object.values(scene.cameras).map((c) => c.start + c.duration));
+    const params = new URLSearchParams(location.search);
+    clock = Number(params.get('t') || 0);
+    preset('site'); bindControls(); setPlaying(false);
+    requestAnimationFrame(render);
+  } catch (error) { fail(error.stack || String(error)); }
+}
+init();
+</script>
+</body>
+</html>
