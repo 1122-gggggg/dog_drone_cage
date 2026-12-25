@@ -7,11 +7,12 @@
 
 ## 只看結果（不用 GPU、不用重新定位）
 
-下載 [Google Drive](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw) 裡的
-`dog_drone_cage_viewer.zip`，解壓後：
-
-- Windows：雙擊 `start_windows.bat`
-- Linux／macOS：`bash start_linux_mac.sh`
+1. 到 [Google Drive 資料夾](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)
+   下載 `dog_drone_cage_viewer.zip`（約 790 MB，不用登入）。Google 提示「無法掃描病毒」時按「仍要下載」。
+2. 解壓整個 zip，進入 `dog_drone_cage_viewer/`：
+   - Windows：雙擊 `start_windows.bat`
+   - Linux／macOS：`bash start_linux_mac.sh`
+3. 瀏覽器會自動打開 http://127.0.0.1:8020/。8020 被占用時改用 `python stream_viewer.py --port 8030`。
 
 只需要 Python 3.8 以上和支援 WebGL 2 的瀏覽器（Chrome、Edge、Firefox），不必安裝任何套件。
 畫面是已經算好的定位結果。zip 裡另附完整稠密點雲 `點雲/drone_dense.ply`。
@@ -25,7 +26,8 @@ bash wulai-sfm-localization/mapping/安裝.sh      # 安裝引擎（含 EDM）�
 PY=wulai-sfm-localization/mapping/third_party/envs/engine/bin/python
 ```
 
-地圖、定位檔、權重與原始影片打包成同一個雲端資料夾裡的 `dog_drone_cage_files.zip`。
+地圖、定位檔、權重與原始影片打包成 `dog_drone_cage_files.zip`（約 2.5 GB）；
+雲端資料夾裡沒有這個檔案時，請向維護者索取。
 **安裝完成後**才在 repo 根目錄解壓（先解壓會讓安裝程式把 EDM 裝錯位置）：
 
 ```bash
