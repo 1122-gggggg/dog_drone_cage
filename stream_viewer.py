@@ -1,242 +1,24 @@
 #!/usr/bin/env python3
-"""Stream the drone and robot-dog videos, time-aligned, next to both cameras in the drone map.
+"""Show the drone and robot-dog videos, time-aligned, next to both cameras in the 3D map.
 
-Map: wulai-sfm-localization mapping (GlueMap + EDM, MVSFormer++ dense cloud) of P2560256.
-Camera poses: its `direct` localizer (localize.py); the dog is localized in a map of its own video
-and moved into the drone map with align_dog.py. The drone map is put in East/North/Up metres with
-the drone GPS track, Z = 0 on the water.
-
-Usage (engine python): stream_viewer.py [--port 8020]
+Plays the finished data in stream_viewer/ (made by build_viewer.py): no GPU, no inference and
+no packages beyond Python 3.8+. Usage: python stream_viewer.py [--port 8020] [--no-browser]
 """
 import argparse
-import json
-import shutil
-import subprocess
+import sys
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import numpy as np
-import pycolmap
-from scipy.ndimage import gaussian_filter1d, median_filter
-from scipy.spatial.transform import Rotation
-
-from paths import DATA, DOG_MODEL, DOG_VIDEO, DRONE_MODEL, DRONE_VIDEO, ROOT
-
-OUT = ROOT / "stream_viewer"
-DENSE_PLY = DATA / "out/cage/run/products/map/dense/dense.ply"
-# The drone file is stamped at the start (14:42:59). The dog video's start on that timeline is
-# measured by sync_videos.py from the drone flying through the dog's view (its file stamp,
-# taken when recording stopped, suggests 56 s).
-DRONE_CLOCK = "14:42:59"
-DOG_START_S = 54.3
-VOXEL_M = 0.025
-
-
-def gps_track() -> np.ndarray:
-    """(n, 3) latitude, longitude, altitude per drone video frame (Parrot metadata stream)."""
-    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(DRONE_VIDEO), "-map", "0:1", "-c", "copy",
-                                   "-f", "data", "-"])
-    record = np.frombuffer(raw, np.dtype([("id", ">u2"), ("len", ">u2"), ("ground", ">i4"), ("lat", ">i4"),
-                                          ("lon", ">i4"), ("alt", ">i4"), ("rest", "V96")]))
-    assert np.all(record["id"] == 0x5033), "unexpected Parrot metadata version"
-    return np.stack([record["lat"] / 2**22, record["lon"] / 2**22, (record["alt"] >> 8) / 256], 1)
-
-
-def umeyama(source, target):
-    ms, mt = source.mean(0), target.mean(0)
-    a, b = source - ms, target - mt
-    u, d, vt = np.linalg.svd(b.T @ a / len(source))
-    sign = np.array([1, 1, np.sign(np.linalg.det(u @ vt))])
-    R = u @ np.diag(sign) @ vt
-    scale = (d * sign).sum() / a.var(0).sum()
-    return scale, R, mt - scale * R @ ms
-
-
-def dense_cloud():
-    """Memory-mapped dense.ply records (double xyz, uchar rgb) in map units."""
-    with open(DENSE_PLY, "rb") as handle:
-        head = handle.read(1024)
-    start = head.index(b"end_header\n") + len(b"end_header\n")
-    return np.memmap(DENSE_PLY, np.dtype([("p", "<f8", 3), ("c", "u1", 3)]), "r", offset=start)
-
-
-def align_map(model, cloud):
-    """scale, R, t taking map coordinates to ENU metres with the water at Z = 0."""
-    track = gps_track()
-    lat0, lon0 = track[:, :2].mean(0)
-    enu = np.stack([(track[:, 1] - lon0) * 111320 * np.cos(np.radians(lat0)),
-                    (track[:, 0] - lat0) * 110750, track[:, 2]], 1)
-    images = [im for im in model.images.values() if im.has_pose]
-    C = np.array([im.projection_center() for im in images])
-    G = enu[[int(Path(im.name).stem.split("_")[1]) for im in images]]
-    keep = np.ones(len(C), bool)
-    for _ in range(5):
-        scale, R, t = umeyama(C[keep], G[keep])
-        residual = np.linalg.norm(scale * C @ R.T + t - G, axis=1)
-        keep = residual < max(2.5 * np.median(residual), 1.0)
-    print(f"GPS alignment: {scale:.3f} m/unit, median residual {np.median(residual):.2f} m")
-
-    # level on the water: the dominant near-horizontal plane of the dense cloud
-    sample = scale * np.asarray(cloud["p"][::400]) @ R.T + t
-    centre = np.median(scale * C @ R.T + t, 0)
-    sample = sample[np.linalg.norm(sample[:, :2] - centre[:2], axis=1) < 25]
-    rng = np.random.default_rng(0)
-    best = None
-    for _ in range(2000):
-        a, b, c = sample[rng.choice(len(sample), 3, replace=False)]
-        n = np.cross(b - a, c - a)
-        n /= np.linalg.norm(n) + 1e-12
-        if abs(n[2]) < 0.9:
-            continue
-        inliers = np.abs((sample - a) @ n) < 0.12
-        if best is None or inliers.sum() > best.sum():
-            best = inliers
-    origin = sample[best].mean(0)
-    normal = np.linalg.svd(sample[best] - origin, full_matrices=False)[2][2]
-    normal *= np.sign(normal[2])
-    axis = np.cross(normal, [0, 0, 1.0])
-    level = Rotation.from_rotvec(axis / np.linalg.norm(axis) * np.arccos(np.clip(normal[2], -1, 1))).as_matrix()
-    shift = np.array([origin[0], origin[1], 0]) - level @ origin
-    print(f"water plane: {best.mean():.0%} of the near cloud, tilt vs GPS up "
-          f"{np.degrees(np.arccos(normal[2])):.2f} deg")
-    return scale, level @ R, level @ t + shift
-
-
-def write_cloud(cloud, scale, R, t, centre) -> int:
-    """Crop to the site, keep one point per voxel, store as float PLY."""
-    points, colours = [], []
-    for start in range(0, len(cloud), 2_000_000):
-        chunk = cloud[start:start + 2_000_000]
-        P = (scale * chunk["p"] @ R.T + t).astype(np.float32)
-        keep = (np.hypot(P[:, 0] - centre[0], P[:, 1] - centre[1]) < 60) & (P[:, 2] > -0.5) & (P[:, 2] < 6)
-        P, C = P[keep], chunk["c"][keep]
-        _, first = np.unique(np.floor(P / VOXEL_M).astype(np.int32), axis=0, return_index=True)
-        points.append(P[first])
-        colours.append(C[first])
-    P, C = np.concatenate(points), np.concatenate(colours)
-    _, first = np.unique(np.floor(P / VOXEL_M).astype(np.int32), axis=0, return_index=True)
-    return write_ply(OUT / "cloud.ply", P[first], C[first])
-
-
-def write_ply(path: Path, points, colours) -> int:
-    data = np.zeros(len(points), [("p", "<f4", 3), ("c", "u1", 3)])
-    data["p"], data["c"] = points, colours
-    with open(path, "wb") as handle:
-        handle.write(f"ply\nformat binary_little_endian 1.0\nelement vertex {len(data)}\nproperty float x\n"
-                     "property float y\nproperty float z\nproperty uchar red\nproperty uchar green\n"
-                     "property uchar blue\nend_header\n".encode())
-        data.tofile(handle)
-    return len(data)
-
-
-def write_dog_cloud(scale, R, t) -> int:
-    """The dog video's own map points, moved into ENU, in one colour, for checking the alignment."""
-    model = pycolmap.Reconstruction(str(DOG_MODEL))
-    P = scale * np.array([p.xyz for p in model.points3D.values() if p.track.length() >= 3]) @ R.T + t
-    centres = np.array([im.projection_center() for im in model.images.values() if im.has_pose])
-    centre = np.median(scale * centres @ R.T + t, 0)
-    # monocular depth is meaningless on the far water and shore
-    P = P[(np.linalg.norm(P[:, :2] - centre[:2], axis=1) < 10) & (P[:, 2] > -0.5) & (P[:, 2] < 2.5)]
-    return write_ply(OUT / "dog_cloud.ply", P, (255, 40, 230))
-
-
-def frame_times(video: Path) -> np.ndarray:
-    """Presentation time of every frame (the Android recording has a variable frame rate)."""
-    out = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                                   "packet=pts_time", "-of", "csv=p=0", str(video)], text=True)
-    times = np.sort(np.array([float(line.strip(",")) for line in out.split() if line.strip(",") != "N/A"]))
-    return times - times[0]
-
-
-def walk_track(poses: list) -> list:
-    """Steady the deck camera's per-frame poses and add [gait metres, speed m/s] to each row."""
-    rows = np.array(poses)
-    time, centre, quat = rows[:, 0], rows[:, 1:4].copy(), rows[:, 4:8].copy()
-    motion = np.zeros((len(rows), 2))
-    gait_total = 0.0
-    starts = np.r_[0, np.flatnonzero(np.diff(time) > 1.0) + 1, len(rows)]  # never filter across a dropout
-    for a, b in zip(starts[:-1], starts[1:]):
-        if b - a < 3:
-            continue
-        centre[a:b] = gaussian_filter1d(median_filter(centre[a:b], size=(9, 1), mode="nearest"), 3, axis=0,
-                                        mode="nearest")
-        flips = np.cumprod(np.r_[1, np.where(np.sum(quat[a + 1:b] * quat[a:b - 1], 1) < 0, -1, 1)])
-        q = gaussian_filter1d(quat[a:b] * flips[:, None], 3, axis=0, mode="nearest")
-        quat[a:b] = q / np.linalg.norm(q, axis=1, keepdims=True)
-        forward = Rotation.from_quat(quat[a:b]).as_matrix()[:, 2]  # camera axis in ENU
-        heading = np.unwrap(np.arctan2(forward[:, 1], forward[:, 0]))
-        dt = np.maximum(np.gradient(time[a:b]), 1e-3)
-        speed = gaussian_filter1d(np.linalg.norm(np.gradient(centre[a:b, :2], axis=0), axis=1) / dt, 5)
-        turn = gaussian_filter1d(np.abs(np.gradient(heading)) / dt, 5)
-        # dead bands keep the legs still while it only sways with the boat
-        stepping = np.where(speed > 0.06, speed, 0.0) + np.where(turn > 0.25, 0.25 * turn, 0.0)
-        motion[a:b, 0] = gait_total + np.cumsum(stepping * dt)
-        motion[a:b, 1] = stepping
-        gait_total = motion[b - 1, 0]
-    return np.round(np.column_stack([time, centre, quat, motion]), 5).tolist()
-
-
-def camera_track(name: str, site_id: str, video: Path, scale, R, t) -> dict:
-    """Localizer poses in ENU: rows [time in own video, centre, quaternion of cam-from-ENU]."""
-    times = frame_times(video)
-    poses = []
-    for line in (DATA / name / "frames.jsonl").read_text().splitlines():
-        record = json.loads(line)
-        # relocalization seed frames report a centre but no attitude
-        if record["R_cam_from_world"] is None or record["frame"] >= len(times):
-            continue
-        centre = scale * R @ record["center"] + t
-        rotation = np.array(record["R_cam_from_world"]) @ R.T
-        poses.append([round(float(times[record["frame"]]), 3), *np.round(centre, 3).tolist(),
-                      *np.round(Rotation.from_matrix(rotation).as_quat(), 5).tolist()])
-    summary = json.loads((DATA / name / "summary.json").read_text())
-    K = json.loads((DATA / "site_export" / site_id / "localization/direct_localizer_profile.json")
-                   .read_text())["intrinsics"]
-    print(f"{name}: {len(poses)} of {summary['frames']} frames localized, modes {summary['modes']}")
-    return {"poses": poses, "tan": [K["image_width"] / 2 / K["K"][0][0], K["image_height"] / 2 / K["K"][1][1]],
-            "frames": summary["frames"], "duration": round(float(times[-1]), 2)}
-
-
-def prepare() -> None:
-    OUT.mkdir(exist_ok=True)
-    (OUT / "ground.png").unlink(missing_ok=True)
-    if not (OUT / "drone.mp4").is_file():
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(DRONE_VIDEO), "-map", "0:v:0", "-vf", "scale=960:-2",
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-g", "24", "-pix_fmt", "yuv420p",
-                        "-movflags", "+faststart", str(OUT / "drone.part.mp4")], check=True)
-        (OUT / "drone.part.mp4").rename(OUT / "drone.mp4")
-    shutil.copyfile(DOG_VIDEO, OUT / "dog.mp4")
-
-    model = pycolmap.Reconstruction(str(DRONE_MODEL))
-    cloud = dense_cloud()
-    scale, R, t = align_map(model, cloud)
-    centre = np.median(np.array([p.xyz for p in model.points3D.values()]), 0) @ R.T * scale + t
-    count = write_cloud(cloud, scale, R, t, centre)
-    print(f"cloud: {count} points of {len(cloud)}")
-    dog = json.loads((DATA / "dog_to_drone_map.json").read_text())  # dog map -> drone map
-    dog_scale = scale * dog["scale"]
-    dog_R, dog_t = R @ dog["rotation"], scale * R @ dog["translation"] + t
-    print(f"dog cloud: {write_dog_cloud(dog_scale, dog_R, dog_t)} points")
-    dog_track = camera_track("dog", "cage_dogmap", DOG_VIDEO, dog_scale, dog_R, dog_t)
-    dog_track["poses"] = walk_track(dog_track["poses"])
-    scene = {
-        "clock": DRONE_CLOCK, "focus": np.round(centre, 1).tolist(),
-        "cameras": {
-            "drone": {**camera_track("drone", "cage_drone", DRONE_VIDEO, scale, R, t), "start": 0.0},
-            "dog": {**dog_track, "start": DOG_START_S},
-        },
-        "map_to_enu": {"scale": scale, "rotation": R.tolist(), "translation": t.tolist()},
-    }
-    (OUT / "scene.json").write_text(json.dumps(scene) + "\n")
-
-
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "stream_viewer"
 ROUTES = {
     "/": (ROOT / "stream_viewer.html", "text/html; charset=utf-8"),
-    "/scene.json": (OUT / "scene.json", "application/json"),
-    "/cloud.ply": (OUT / "cloud.ply", "application/octet-stream"),
-    "/dog_cloud.ply": (OUT / "dog_cloud.ply", "application/octet-stream"),
-    "/drone.mp4": (OUT / "drone.mp4", "video/mp4"),
-    "/dog.mp4": (OUT / "dog.mp4", "video/mp4"),
+    "/scene.json": (DATA / "scene.json", "application/json"),
+    "/cloud.ply": (DATA / "cloud.ply", "application/octet-stream"),
+    "/dog_cloud.ply": (DATA / "dog_cloud.ply", "application/octet-stream"),
+    "/drone.mp4": (DATA / "drone.mp4", "video/mp4"),
+    "/dog.mp4": (DATA / "dog.mp4", "video/mp4"),
 }
 
 
@@ -270,18 +52,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        with open(path, "rb") as handle:
-            handle.seek(start)
-            left = end - start + 1
-            try:
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(start)
+                left = end - start + 1
                 while left > 0:
                     chunk = handle.read(min(left, 1 << 20))
                     if not chunk:
                         break
                     self.wfile.write(chunk)
                     left -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # the browser dropped a range request while seeking
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass  # the browser dropped a range request while seeking
 
     def log_message(self, *args) -> None:
         pass
@@ -290,11 +72,20 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8020)
+    parser.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
     args = parser.parse_args()
-    prepare()
+    missing = [str(path.relative_to(ROOT)) for path, _ in ROUTES.values() if not path.is_file()]
+    if missing:
+        sys.exit(f"missing {', '.join(missing)}: unzip the viewer package here, or run build_viewer.py")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"stream viewer: http://127.0.0.1:{server.server_port}/", flush=True)
-    server.serve_forever()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"stream viewer: {url}  (Ctrl+C to stop)", flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

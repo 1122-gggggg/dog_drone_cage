@@ -426,8 +426,8 @@ function drawBodies(drone, dog, viewProj, pixel) {
   }
   if (dog) {
     // full attitude: base x = camera forward, y = -camera right, z = -camera down (URDF extrinsic).
-    // Seen from far away the body is enlarged so it stays readable, keeping its feet on the deck.
-    const [right, down, forward] = dog.R, k = clamp(100 * pixel(dog.c) / 0.6, 1, 2.5);
+    // Drawn a little under true size up close and enlarged from far away, feet always on the deck.
+    const [right, down, forward] = dog.R, k = clamp(65 * pixel(dog.c) / 0.6, 0.65, 1.6);
     const lens = sub(dog.c, scale(down, FEET * (k - 1)));
     drawDog(renderer.dog, [...scale(forward, k), 0, ...scale(right, -k), 0, ...scale(down, -k), 0, ...lens, 1], dog, viewProj);
     const u = pixel(lens);

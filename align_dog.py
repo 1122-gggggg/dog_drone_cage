@@ -19,7 +19,7 @@ import pycolmap
 from scipy.optimize import least_squares, linear_sum_assignment
 from scipy.spatial.transform import Rotation
 
-import stream_viewer as viewer
+import build_viewer as viewer
 from paths import CALIB, DATA, DOG_MODEL, DOG_VIDEO, DRONE_MODEL
 # float top centres in 1920x1080 drone video frames undistorted with DRONE_PICK_K
 DRONE_PICK_K = np.array([[1440.7, 0, 1006.2], [0, 1437.3, 538.1], [0, 0, 1]])

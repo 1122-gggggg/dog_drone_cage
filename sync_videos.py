@@ -4,7 +4,7 @@
 The drone flies through the dog camera's view. Both cameras are localized in the same map, so
 for any assumed start time the drone's pixel in each dog frame is predicted; the start time is
 the one that puts the predictions on the dark specks actually seen against the sky.
-Needs stream_viewer/scene.json (poses of both cameras). Usage (engine python): sync_videos.py
+Needs stream_viewer/scene.json from build_viewer.py. Usage (engine python): sync_videos.py
 """
 import json
 
@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-import stream_viewer as viewer
+import build_viewer as viewer
 from paths import CALIB, DOG_VIDEO
 
 GUESS_S = viewer.DOG_START_S

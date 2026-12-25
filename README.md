@@ -3,7 +3,18 @@
 養殖箱網的空拍機＋機器狗（Unitree Go2）定位：用空拍影片建地圖，定位兩台相機，在網頁上按時間同步播放。
 建圖與定位使用 [wulai-sfm-localization](https://github.com/1122-gggggg/wulai-sfm-localization)（submodule，固定版本）。
 
-## 取得
+## 只看結果（不用 GPU、不用重新定位）
+
+下載 [Google Drive](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw) 裡的
+`dog_drone_cage_viewer.zip`，解壓後：
+
+- Windows：雙擊 `start_windows.bat`
+- Linux／macOS：`bash start_linux_mac.sh`
+
+只需要 Python 3.8 以上和支援 WebGL 2 的瀏覽器（Chrome、Edge、Firefox），不必安裝任何套件。
+畫面是已經算好的定位結果。
+
+## 重跑建圖或定位（需要 NVIDIA 顯示卡）
 
 ```bash
 git clone --recurse-submodules https://github.com/1122-gggggg/dog_drone_cage
@@ -12,8 +23,7 @@ bash wulai-sfm-localization/mapping/安裝.sh      # 安裝引擎（含 EDM）�
 PY=wulai-sfm-localization/mapping/third_party/envs/engine/bin/python
 ```
 
-地圖、定位檔、權重與影片打包成 `dog_drone_cage_files.zip`，放在
-[Google Drive](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)。
+地圖、定位檔、權重與原始影片打包成同一個雲端資料夾裡的 `dog_drone_cage_files.zip`。
 **安裝完成後**才在 repo 根目錄解壓（先解壓會讓安裝程式把 EDM 裝錯位置）：
 
 ```bash
@@ -29,7 +39,8 @@ unzip -o dog_drone_cage_files.zip -d .
 ## 使用
 
 ```bash
-$PY stream_viewer.py --port 8020        # http://127.0.0.1:8020/
+$PY build_viewer.py                     # 由定位結果重建畫面資料（stream_viewer/）
+$PY stream_viewer.py                    # http://127.0.0.1:8020/
 $PY localize.py drone                   # 重新定位（依影片實際速度執行）
 $PY localize.py dog
 $PY align_dog.py                        # 重算機器狗地圖到空拍地圖的對齊
