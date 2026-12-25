@@ -3,6 +3,8 @@
 養殖箱網的空拍機＋機器狗（Unitree Go2）定位：用空拍影片建地圖，定位兩台相機，在網頁上按時間同步播放。
 建圖與定位使用 [wulai-sfm-localization](https://github.com/1122-gggggg/wulai-sfm-localization)（submodule，固定版本）。
 
+場域位置（澎湖）：約北緯 23.619°、東經 119.523°（取自空拍影片的 GPS，誤差數公尺以上）。
+
 ## 只看結果（不用 GPU、不用重新定位）
 
 下載 [Google Drive](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw) 裡的
@@ -12,7 +14,7 @@
 - Linux／macOS：`bash start_linux_mac.sh`
 
 只需要 Python 3.8 以上和支援 WebGL 2 的瀏覽器（Chrome、Edge、Firefox），不必安裝任何套件。
-畫面是已經算好的定位結果。
+畫面是已經算好的定位結果。zip 裡另附完整稠密點雲 `點雲/drone_dense.ply`。
 
 ## 重跑建圖或定位（需要 NVIDIA 顯示卡）
 
