@@ -26,8 +26,8 @@ bash wulai-sfm-localization/mapping/安裝.sh      # 安裝引擎（含 EDM）�
 PY=wulai-sfm-localization/mapping/third_party/envs/engine/bin/python
 ```
 
-地圖、定位檔、權重與原始影片打包成 `dog_drone_cage_files.zip`（約 2.5 GB）；
-雲端資料夾裡沒有這個檔案時，請向維護者索取。
+地圖、定位檔、權重與原始影片打包成 `dog_drone_cage_files.zip`（約 2.3 GB），
+在[同一個雲端資料夾](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)下載。
 **安裝完成後**才在 repo 根目錄解壓（先解壓會讓安裝程式把 EDM 裝錯位置）：
 
 ```bash
