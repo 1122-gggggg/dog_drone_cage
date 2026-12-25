@@ -319,10 +319,16 @@ function loadCloud(buffer) {
   if (markerAt < 0 || !Number.isSafeInteger(count) || count <= 0) throw new Error('PLY 標頭無效');
   const start = markerAt + marker.length, record = 15;  // float xyz + uchar rgb
   if (start + count * record > buffer.byteLength) throw new Error('PLY 資料截斷');
-  // WebGL needs a stride that is a multiple of the float size, so pad each vertex to 16 bytes
+  // WebGL needs a stride that is a multiple of the float size, so pad each vertex to 16 bytes.
+  // The file is sorted in space; visiting it with a golden-ratio stride makes every prefix of the
+  // buffer an even sample of the whole cloud, which is what gets drawn while the view is moving.
   const source = new Uint8Array(buffer, start, count * record), vertices = new Uint8Array(count * 16);
-  for (let i = 0, from = 0, to = 0; i < count; i++, to += 1) {
-    for (let k = 0; k < record; k++) vertices[to++] = source[from++];
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  let step = Math.max(1, Math.round(count * 0.618));
+  while (gcd(step, count) !== 1) step++;
+  for (let i = 0; i < count; i++) {
+    const from = (i * step) % count * record, to = i * 16;
+    for (let k = 0; k < record; k++) vertices[to + k] = source[from + k];
   }
   const p = program(`#version 300 es
     in vec3 aPosition; in vec3 aColor; uniform mat4 uViewProj; uniform float uSize; out vec3 vColor;
@@ -341,6 +347,60 @@ function loadCloud(buffer) {
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 16, 0);
   gl.enableVertexAttribArray(colour); gl.vertexAttribPointer(colour, 3, gl.UNSIGNED_BYTE, true, 16, 12);
   return { program: p, vao, count, viewProj: gl.getUniformLocation(p, 'uViewProj'), size: gl.getUniformLocation(p, 'uSize') };
+}
+
+function drawPoints(c, viewProj, size, first, count) {
+  gl.useProgram(c.program); gl.bindVertexArray(c.vao); gl.uniformMatrix4fv(c.viewProj, false, new Float32Array(viewProj));
+  gl.uniform1f(c.size, size);
+  gl.drawArrays(gl.POINTS, first, count);
+}
+
+// The clouds are by far the most expensive thing on screen, so they are drawn into an image that
+// is reused while the view holds still. A new view starts with one batch of points and fills in
+// over the following frames; the batch size follows what this GPU manages at full frame rate.
+function makeCache() {
+  const p = program(`#version 300 es
+    void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }`,
+  `#version 300 es
+    precision mediump float; uniform sampler2D uImage; out vec4 outColor;
+    void main() { outColor = texelFetch(uImage, ivec2(gl_FragCoord.xy), 0); }`);
+  return { program: p, vao: gl.createVertexArray(), frame: gl.createFramebuffer(), image: null, depth: null,
+    key: '', drawn: 0, batch: 500000, busy: false };
+}
+
+function drawClouds(viewProj, width, height, frameMs) {
+  const cache = renderer.cache, cloud = renderer.cloud, dogCloud = $('dogCloud').checked;
+  if (cache.busy && frameMs > 0) {  // the last frame drew points: tune the batch to it
+    cache.batch = clamp(cache.batch * (frameMs > 28 ? 0.7 : frameMs < 20 ? 1.3 : 1), 100000, cloud.count);
+  }
+  const key = [width, height, dogCloud, ...viewProj.map((v) => v.toPrecision(6))].join();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, cache.frame);
+  if (key !== cache.key) {
+    if (!cache.key.startsWith(`${width},${height},`)) {
+      gl.deleteTexture(cache.image); gl.deleteRenderbuffer(cache.depth);
+      cache.image = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, cache.image);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, cache.image, 0);
+      cache.depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, cache.depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, cache.depth);
+    }
+    cache.key = key; cache.drawn = 0;
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  }
+  const size = height * 0.038;  // about one 2.5 cm voxel on screen
+  cache.busy = cache.drawn < cloud.count;
+  if (cache.busy) {
+    if (dogCloud && cache.drawn === 0) drawPoints(renderer.dogCloud, viewProj, size, 0, renderer.dogCloud.count);
+    const n = Math.min(Math.round(cache.batch), cloud.count - cache.drawn);
+    drawPoints(cloud, viewProj, size, cache.drawn, n);
+    cache.drawn += n;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.disable(gl.DEPTH_TEST);
+  gl.useProgram(cache.program); gl.bindVertexArray(cache.vao); gl.bindTexture(gl.TEXTURE_2D, cache.image);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.enable(gl.DEPTH_TEST);
 }
 
 // keep each video on the shared clock; outside its recording it is blanked
@@ -437,6 +497,7 @@ function drawBodies(drone, dog, viewProj, pixel) {
 
 function render(now) {
   requestAnimationFrame(render);
+  const frameMs = last === null ? 0 : now - last;
   if (playing) {
     if (last !== null) clock += (now - last) / 1000 * Number($('rate').value);
     const end = Number($('timeline').max);
@@ -451,16 +512,13 @@ function render(now) {
   gl.enable(gl.DEPTH_TEST);
   const followed = $('follow').checked ? 'drone' : $('followDog').checked ? 'dog' : null;
   const following = followed && inVideo(followed) && poseAt(followed, timeOf(followed));
-  if (following) view.target = following.c;
+  // follow in steps of a few pixels: sway nobody can see must not redraw the whole cloud
+  if (following && Math.hypot(...sub(following.c, view.target)) > view.distance * 0.006) view.target = following.c;
   const eye = add(view.target, scale([Math.cos(view.pitch)*Math.cos(view.yaw), Math.cos(view.pitch)*Math.sin(view.yaw), Math.sin(view.pitch)], view.distance));
   const viewProj = multiply(perspective(Math.PI/4, width / Math.max(height, 1), 0.3, 1500), lookAt(eye, view.target, [0, 0, 1]));
   const pixel = (p) => 2 * Math.hypot(...sub(p, eye)) * Math.tan(Math.PI / 8) / Math.max(canvas.clientHeight, 1);
 
-  for (const c of $('dogCloud').checked ? [renderer.cloud, renderer.dogCloud] : [renderer.cloud]) {
-    gl.useProgram(c.program); gl.bindVertexArray(c.vao); gl.uniformMatrix4fv(c.viewProj, false, new Float32Array(viewProj));
-    gl.uniform1f(c.size, height * 0.038);  // about one 2.5 cm voxel on screen
-    gl.drawArrays(gl.POINTS, 0, c.count);
-  }
+  drawClouds(viewProj, width, height, frameMs);
 
   const drone = drawCamera('drone', viewProj), dog = drawCamera('dog', viewProj);
   drawBodies(drone, dog, viewProj, pixel);
@@ -502,6 +560,7 @@ async function init() {
     scene = await sceneResponse.json();
     const mesh = makeMeshProgram();
     renderer = { cloud: loadCloud(await cloudResponse.arrayBuffer()), lines: makeLines(), mesh, dog: makeDog(mesh),
+      cache: makeCache(),
       dogCloud: loadCloud(await dogCloudResponse.arrayBuffer()),
       droneGlyph: makeGlyph(mesh, scene.cameras.drone.tan, colours.drone.slice(0, 3), 52),
       arrow: makeArrow(mesh, colours.dog.slice(0, 3)) };
