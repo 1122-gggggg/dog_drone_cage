@@ -8,19 +8,31 @@
     :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0b1016; color: #e6edf3; }
     * { box-sizing: border-box; }
     body { margin: 0; height: 100vh; display: grid; grid-template-rows: minmax(0,1fr) auto; overflow: hidden; }
-    main { min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) minmax(360px,38vw); }
+    main { min-height: 0; display: grid; grid-template-columns: var(--map, 50%) 6px minmax(0,1fr); }
     #mapPanel { position: relative; min-width: 0; min-height: 0; }
     #map { width: 100%; height: 100%; display: block; touch-action: none; }
+    #mapSplash { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    #divider { cursor: col-resize; background: #263241; touch-action: none; }
+    #divider:hover, #divider:focus-visible { background: #35d0ba; outline: none; }
     #legend { position: absolute; left: 12px; top: 10px; padding: 8px 10px; border: 1px solid #2c3b4c; border-radius: 8px; background: #0b1016cc; font-size: 12px; line-height: 1.8; }
     .swatch { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
-    #side { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-left: 1px solid #263241; }
+    #side { min-width: 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px; }
     figure { margin: 0; }
+    .view { display: flex; flex-wrap: wrap; gap: 8px; }
+    .analysis { flex: 1 1 210px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; padding: 8px 10px; background: #0f1620; border-radius: 6px; font-size: 12px; }
+    .prob { display: flex; align-items: baseline; gap: 8px; }
+    .prob b { font: 600 26px/1 ui-monospace, monospace; }
+    .state { color: #ff9b7a; }
+    .part { display: grid; grid-template-columns: 6em 1fr 3em; align-items: center; gap: 6px; }
+    .part i { height: 6px; background: #1b2837; border-radius: 3px; overflow: hidden; }
+    .part u { display: block; height: 100%; width: 0; background: #7d8cff; }
+    .part span:last-child { text-align: right; font-family: ui-monospace, monospace; }
+    .history { display: block; width: 100%; height: 64px; cursor: pointer; }
     figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding-bottom: 3px; }
-    .screen { position: relative; }
-    video { display: block; width: 100%; max-height: 30vh; background: #000; border-radius: 6px; object-fit: contain; }
+    .screen { position: relative; flex: 3 1 340px; align-self: flex-start; }
+    video { display: block; width: 100%; max-height: 38vh; background: #000; border-radius: 6px; object-fit: contain; }
     .blank { position: absolute; inset: 0; display: none; place-items: center; background: #000; border-radius: 6px; color: #8fa4b9; font-size: 14px; }
     .splash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; mix-blend-mode: screen; }
-    #feed { display: block; width: 100%; height: 96px; flex: none; background: #0f1620; border-radius: 6px; cursor: pointer; }
     .pose { font: 12px/1.5 ui-monospace, monospace; color: #b8c7d6; padding-top: 3px; }
     footer { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 9px 14px; background: #111923; font-size: 13px; }
     button, select, input[type="number"] { color: #e6edf3; background: #1b2837; border: 1px solid #35485c; border-radius: 6px; padding: 5px 10px; }
@@ -33,36 +45,58 @@
   <main>
     <section id="mapPanel">
       <canvas id="map"></canvas>
+      <canvas id="mapSplash"></canvas>
       <div id="legend">
         <div><span class="swatch" style="background:#ff2020"></span>空拍機（相機圖樣：畫面框，紅線為最近 8 秒路徑）</div>
         <div><span class="swatch" style="background:#ff2020"></span>機器狗（灰色 Go2，紅箭頭為朝向，紅線為最近 8 秒路徑）</div>
         <div>點雲：空拍稠密建圖（DMap，11/05）</div>
         <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
+        <div>水面水花：<span class="swatch" style="background:#35d0ba"></span>空拍機看到　<span class="swatch" style="background:#ffb454"></span>機器狗看到（填色藍→紅為投餵機率低→高）</div>
         <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
       </div>
       <div id="error"></div>
     </section>
+    <div id="divider" role="separator" aria-orientation="vertical" aria-label="調整地圖寬度" tabindex="0" title="拖曳調整寬度，雙擊回到各一半"></div>
     <aside id="side">
       <figure>
         <figcaption><b style="color:#ff5050">空拍機</b><span id="droneClock"></span></figcaption>
-        <div class="screen">
-          <video id="drone" src="/drone.mp4" muted playsinline preload="auto"></video>
-          <canvas class="splash" id="droneSplash" width="640" height="360"></canvas>
-          <div class="blank" id="droneBlank"></div>
+        <div class="view">
+          <div class="screen">
+            <video id="drone" src="/drone.mp4" muted playsinline preload="auto"></video>
+            <canvas class="splash" id="droneSplash" width="640" height="360"></canvas>
+            <div class="blank" id="droneBlank"></div>
+          </div>
+          <div class="analysis">
+            <div class="prob">投餵機率 <b id="droneProb">—</b><span class="state" id="droneState"></span></div>
+            <div class="part"><span>強度 ×0.5</span><i><u id="droneBar0"></u></i><span id="dronePart0">—</span></div>
+            <div class="part"><span>密度 ×0.3</span><i><u id="droneBar1"></u></i><span id="dronePart1">—</span></div>
+            <div class="part"><span>塊數 ×0.2</span><i><u id="droneBar2"></u></i><span id="dronePart2">—</span></div>
+            <div id="droneCount">—</div>
+            <canvas class="history" id="droneHistory"></canvas>
+          </div>
         </div>
         <div class="pose" id="dronePose">—</div>
       </figure>
       <figure>
         <figcaption><b style="color:#ff5050">機器狗</b><span id="dogClock"></span></figcaption>
-        <div class="screen">
-          <video id="dog" src="/dog.mp4" muted playsinline preload="auto"></video>
-          <canvas class="splash" id="dogSplash" width="640" height="360"></canvas>
-          <div class="blank" id="dogBlank"></div>
+        <div class="view">
+          <div class="screen">
+            <video id="dog" src="/dog.mp4" muted playsinline preload="auto"></video>
+            <canvas class="splash" id="dogSplash" width="640" height="360"></canvas>
+            <div class="blank" id="dogBlank"></div>
+          </div>
+          <div class="analysis">
+            <div class="prob">投餵機率 <b id="dogProb">—</b><span class="state" id="dogState"></span></div>
+            <div class="part"><span>強度 ×0.5</span><i><u id="dogBar0"></u></i><span id="dogPart0">—</span></div>
+            <div class="part"><span>密度 ×0.3</span><i><u id="dogBar1"></u></i><span id="dogPart1">—</span></div>
+            <div class="part"><span>塊數 ×0.2</span><i><u id="dogBar2"></u></i><span id="dogPart2">—</span></div>
+            <div id="dogCount">—</div>
+            <canvas class="history" id="dogHistory"></canvas>
+          </div>
         </div>
         <div class="pose" id="dogPose">—</div>
       </figure>
-      <div class="pose">投餵機率：<span style="color:#35d0ba">空拍機</span>／<span style="color:#ffb454">機器狗</span>；▲ 投餵高峰，紅點為受驚，底部灰條為停止投餵。點圖可跳到該時刻。</div>
-      <canvas id="feed"></canvas>
+      <div class="pose">曲線為該相機到目前為止看到的投餵機率（▲ 投餵高峰，灰條停止投餵，紅條受驚），點曲線可跳到該時刻。</div>
       <div class="pose">兩支影片用機器狗畫面中拍到的空拍機對時（機器狗於空拍開始後 54.3 秒開錄）。可用「機器狗偏移」再微調。</div>
     </aside>
   </main>
@@ -456,48 +490,97 @@ function drawSplash(name) {
   context.fill('evenodd');
 }
 
-// both cameras' feeding probability on the shared clock; the curves are kept while only the cursor moves
-let feedImage = null, feedKey = '';
-function drawFeed() {
-  const canvas = $('feed'), width = Math.round(canvas.clientWidth), height = canvas.clientHeight;
-  const end = Number($('timeline').max), offset = Number($('offset').value || 0);
-  const x = (t) => t / end * width, y = (p) => height - 10 - p * (height - 18);
-  const key = `${width},${height},${offset}`;
-  if (key !== feedKey) {
-    feedKey = key;
-    feedImage = new OffscreenCanvas(width, height);
-    const g = feedImage.getContext('2d');
-    for (const [name, colour] of [['drone', '#35d0ba'], ['dog', '#ffb454']]) {
-      const track = splash[name], start = scene.cameras[name].start + (name === 'dog' ? offset : 0);
-      const sums = new Float32Array(width), counts = new Uint16Array(width);
-      track.t.forEach((t, i) => {
-        const column = Math.floor(x(start + t));
-        if (column >= 0 && column < width) { sums[column] += track.prob[i]; counts[column]++; }
-      });
-      g.strokeStyle = colour; g.lineWidth = 1.2; g.beginPath();
-      let pen = false;
-      for (let c = 0; c < width; c++) {
-        if (!counts[c]) { pen = false; continue; }
-        if (pen) g.lineTo(c, y(sums[c] / counts[c])); else g.moveTo(c, y(sums[c] / counts[c]));
-        pen = true;
+const splashColour = (probability, alpha) => {
+  const score = probability / 2;
+  return `rgba(${Math.round(score * 255)}, 0, ${Math.round((1 - score) * 255)}, ${alpha})`;
+};
+
+// the splashes in each camera's frame on screen, where they lie on the water
+function drawMapSplash(viewProj, width, height) {
+  const overlay = $('mapSplash');
+  if (overlay.width !== width || overlay.height !== height) { overlay.width = width; overlay.height = height; }
+  const g = overlay.getContext('2d'), m = viewProj, z = scene.water_z;
+  g.clearRect(0, 0, width, height);
+  if (!$('showSplash').checked) return;
+  for (const [name, outline] of [['drone', '#35d0ba'], ['dog', '#ffb454']]) {
+    if (!inVideo(name)) continue;
+    const track = splash[name], i = frameAt(track, videos[name].currentTime);
+    g.beginPath();
+    for (const ring of track.ground[i]) {
+      const points = [];
+      for (let k = 0; k < ring.length; k += 2) {
+        const x = ring[k], y = ring[k + 1], w = m[3]*x + m[7]*y + m[11]*z + m[15];
+        if (w < 0.3) break;  // behind the viewer: leave this outline out
+        points.push([((m[0]*x + m[4]*y + m[8]*z + m[12]) / w + 1) / 2 * width,
+                     (1 - (m[1]*x + m[5]*y + m[9]*z + m[13]) / w) / 2 * height]);
       }
-      g.stroke();
-      g.fillStyle = colour;
-      for (const t of track.peaks) {
-        const px = x(start + t), py = y(track.prob[frameAt(track, t)]) - 4;
-        g.beginPath(); g.moveTo(px, py); g.lineTo(px - 4, py - 7); g.lineTo(px + 4, py - 7); g.fill();
-      }
-      g.fillStyle = '#ff4040';
-      for (const t of track.shock) g.fillRect(x(start + t) - 1, y(track.prob[frameAt(track, t)]) - 1, 3, 3);
-      g.fillStyle = '#8899aa';
-      for (const t of track.not_feeding) g.fillRect(x(start + t), height - (name === 'drone' ? 8 : 4), 1, 3);
+      if (points.length * 2 < ring.length) continue;
+      g.moveTo(...points[0]);
+      for (const point of points.slice(1)) g.lineTo(...point);
+      g.closePath();
     }
+    g.fillStyle = splashColour(track.prob[i], 0.65); g.fill('evenodd');
+    g.strokeStyle = outline; g.lineWidth = 2; g.stroke();
+  }
+}
+
+// whether an event list (frame times) has an entry at this frame
+const happens = (times, t) => times.length > 0 && times.some((v) => Math.abs(v - t) < 0.02);
+
+// what this camera has seen up to now: probability curve, feeding peaks, pauses and shocks
+const curves = {};
+function drawHistory(name, t) {
+  const track = splash[name], canvas = $(name + 'History'), duration = scene.cameras[name].duration;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; curves[name] = null; }
+  if (!width) return;
+  const x = (v) => v / duration * width, y = (p) => height - 6 - p * (height - 14);
+  if (!curves[name]) {  // mean probability of each pixel column, kept until the panel is resized
+    const sums = new Float32Array(width), counts = new Uint16Array(width);
+    track.t.forEach((v, i) => {
+      const column = Math.min(Math.floor(x(v)), width - 1);
+      sums[column] += track.prob[i]; counts[column]++;
+    });
+    curves[name] = Array.from(sums, (sum, c) => counts[c] ? sum / counts[c] : null);
   }
   const g = canvas.getContext('2d');
-  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   g.clearRect(0, 0, width, height);
-  g.drawImage(feedImage, 0, 0);
-  g.fillStyle = '#e6edf3'; g.fillRect(x(clock), 0, 1, height);
+  g.fillStyle = '#263241'; g.fillRect(0, y(0.5), width, 1);
+  if (t < 0) return;
+  g.strokeStyle = name === 'drone' ? '#35d0ba' : '#ffb454'; g.lineWidth = 1.2; g.beginPath();
+  let pen = false;
+  for (let c = 0; c <= Math.min(x(t), width - 1); c++) {
+    const p = curves[name][c];
+    if (p === null) { pen = false; continue; }
+    if (pen) g.lineTo(c, y(p)); else g.moveTo(c, y(p));
+    pen = true;
+  }
+  g.stroke();
+  g.fillStyle = g.strokeStyle;
+  for (const v of track.peaks) {
+    if (v > t) continue;
+    const px = x(v), py = y(track.prob[frameAt(track, v)]) - 3;
+    g.beginPath(); g.moveTo(px, py); g.lineTo(px - 4, py - 6); g.lineTo(px + 4, py - 6); g.fill();
+  }
+  for (const [events, colour] of [[track.not_feeding, '#8899aa'], [track.shock, '#ff4040']]) {
+    g.fillStyle = colour;
+    for (const v of events) if (v <= t) g.fillRect(x(v), height - 4, 1, 4);
+  }
+  g.fillStyle = '#e6edf3'; g.fillRect(x(t), 0, 1, height);
+}
+
+// feeding probability and its three parts for the frame this camera is showing
+function drawAnalysis(name) {
+  const track = splash[name], t = timeOf(name), i = inVideo(name) ? frameAt(track, t) : -1;
+  $(name + 'Prob').textContent = i < 0 ? '—' : track.prob[i].toFixed(2);
+  $(name + 'State').textContent = i < 0 ? ''
+    : happens(track.shock, track.t[i]) ? '受驚' : happens(track.not_feeding, track.t[i]) ? '停止投餵' : '';
+  for (let k = 0; k < 3; k++) {
+    $(name + 'Part' + k).textContent = i < 0 ? '—' : track.parts[i][k].toFixed(2);
+    $(name + 'Bar' + k).style.width = i < 0 ? '0' : `${track.parts[i][k] * 100}%`;
+  }
+  $(name + 'Count').textContent = i < 0 ? '未錄影' : `畫面中水花 ${track.count[i]} 塊`;
+  drawHistory(name, Math.min(t, scene.cameras[name].duration));
 }
 
 const wall = (seconds) => {
@@ -523,8 +606,7 @@ function preset(name) {
 
 function drawCamera(name, viewProj) {
   const camera = scene.cameras[name], t = timeOf(name), label = $(name + 'Pose');
-  $(name + 'Clock').textContent = inVideo(name)
-    ? `${wall(clock)}　影片 ${t.toFixed(1)} s　投餵機率 ${splash[name].prob[frameAt(splash[name], t)].toFixed(2)}` : wall(clock);
+  $(name + 'Clock').textContent = inVideo(name) ? `${wall(clock)}　影片 ${t.toFixed(1)} s` : wall(clock);
   if (name === 'drone') {  // the dog's path is drawn on the deck by drawBodies
     const trail = camera.poses.filter((row) => row[0] <= t && row[0] > t - TRAIL_S).flatMap((row) => row.slice(1, 4));
     drawLine(trail, gl.LINE_STRIP, colours[name], viewProj);
@@ -603,7 +685,8 @@ function render(now) {
 
   const drone = drawCamera('drone', viewProj), dog = drawCamera('dog', viewProj);
   drawBodies(drone, dog, viewProj, pixel);
-  drawSplash('drone'); drawSplash('dog'); drawFeed();
+  drawMapSplash(viewProj, width, height);
+  for (const name of ['drone', 'dog']) { drawSplash(name); drawAnalysis(name); }
   if (document.activeElement !== $('timeline')) $('timeline').value = clock;
   $('time').textContent = `${wall(clock)}（${clock.toFixed(1)} s）`;
 }
@@ -617,7 +700,30 @@ function bindControls() {
   $('follow').onchange = () => { if ($('follow').checked) $('followDog').checked = false; };
   $('followDog').onchange = () => { if ($('followDog').checked) $('follow').checked = false; };
   $('site').addEventListener('click', () => { $('follow').checked = $('followDog').checked = false; });
-  $('feed').onclick = (e) => { clock = e.offsetX / $('feed').clientWidth * Number($('timeline').max); };
+  for (const name of ['drone', 'dog']) {
+    $(name + 'History').onclick = (e) => {
+      const start = scene.cameras[name].start + (name === 'dog' ? Number($('offset').value || 0) : 0);
+      clock = start + e.offsetX / e.target.clientWidth * scene.cameras[name].duration;
+    };
+  }
+  // drag the divider to share the width between the map and the splash analysis
+  const divider = $('divider'), main = divider.parentElement;
+  let split = 0.5;
+  const setSplit = (fraction) => {
+    split = clamp(fraction, 0.2, 0.8);
+    main.style.setProperty('--map', `${(split * 100).toFixed(1)}%`);
+    localStorage.setItem('mapSplit', split);
+  };
+  setSplit(Number(localStorage.getItem('mapSplit')) || 0.5);
+  divider.onpointerdown = (e) => { e.preventDefault(); divider.setPointerCapture(e.pointerId); };
+  divider.onpointermove = (e) => {
+    if (divider.hasPointerCapture(e.pointerId)) setSplit((e.clientX - main.getBoundingClientRect().left) / main.clientWidth);
+  };
+  divider.ondblclick = () => setSplit(0.5);
+  divider.onkeydown = (e) => {
+    const step = { ArrowLeft: -0.02, ArrowRight: 0.02 }[e.key];
+    if (step) { e.preventDefault(); setSplit(split + step); }
+  };
   let drag = null;
   canvas.oncontextmenu = (e) => e.preventDefault();
   canvas.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 }; canvas.setPointerCapture(e.pointerId); };

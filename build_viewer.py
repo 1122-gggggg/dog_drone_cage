@@ -13,14 +13,20 @@ import json
 import subprocess
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pycolmap
 from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial.transform import Rotation
 
-from paths import DATA, DOG_MODEL, DOG_VIDEO, DRONE_MODEL, DRONE_VIDEO, ROOT
+from paths import CALIB, DATA, DOG_MODEL, DOG_VIDEO, DRONE_MODEL, DRONE_VIDEO, ROOT
 
 OUT = ROOT / "stream_viewer"
+# Water surface under the levelled map, whose Z = 0 is about the float tops: the height at which
+# the splashes seen by the drone and by the dog agree best (and roughly one float below the tops).
+WATER_Z = -0.3
+SPLASH_RANGE_M = 25.0  # rays that graze the water farther out than this are too uncertain to place
+LENS_FILES = {"drone": "drone_camera.json", "dog": "go2_camera.json"}
 DENSE_PLY = DATA / "out/cage/run/products/map/dense/dense.ply"
 # The drone file is stamped at the start (14:42:59). The dog video's start on that timeline is
 # measured by sync_videos.py from the drone flying through the dog's view (its file stamp,
@@ -195,15 +201,51 @@ def camera_track(name: str, site_id: str, video: Path, scale, R, t) -> dict:
             "frames": summary["frames"], "duration": round(float(times[-1]), 2)}
 
 
-def splash_track(name: str, video: Path) -> dict:
-    """Per-frame feeding probability and splash outline, and feeding events, in the video's own time."""
+def splash_on_water(name: str, times: np.ndarray, rows: list, poses: list) -> list:
+    """Each frame's splash outlines cast from its camera pose onto the water, as east/north rings."""
+    lens = json.loads((CALIB / LENS_FILES[name]).read_text())
+    K, distortion = np.array(lens["raw_lens"]["K"]), np.array(lens["raw_lens"]["distortion"])
+    pose = np.array([row[:8] for row in poses])
+    rotations = Rotation.from_quat(pose[:, 4:8]).inv()  # ENU from camera
+    ground = []
+    for t, row in zip(times, rows):
+        i = min(int(np.searchsorted(pose[:, 0], t)), len(pose) - 1)
+        if i and t - pose[i - 1, 0] < pose[i, 0] - t:
+            i -= 1
+        rings = []
+        if abs(pose[i, 0] - t) <= 0.5:
+            centre, rotation = pose[i, 1:4], rotations[i]
+            for ring in row["poly"]:
+                if len(ring) < 6:
+                    continue
+                # outline pixels are of the 640x360 frame; the lens model is at its own image width
+                pixels = np.array(ring, float).reshape(-1, 1, 2) * lens["image_width"] / 640
+                flat = cv2.undistortPoints(pixels, K, distortion)[:, 0]
+                rays = rotation.apply(np.column_stack([flat, np.ones(len(flat))]))
+                if np.any(rays[:, 2] > -1e-3):
+                    continue
+                points = centre[:2] + (WATER_Z - centre[2]) / rays[:, 2:] * rays[:, :2]
+                if np.all(np.linalg.norm(points - centre[:2], axis=1) < SPLASH_RANGE_M):
+                    rings.append(np.round(points, 2).ravel().tolist())
+        ground.append(rings)
+    return ground
+
+
+def splash_track(name: str, video: Path, poses: list) -> dict:
+    """What one camera saw: per frame the feeding probability and its parts, the splash outline in
+    the picture and on the water; and the feeding events. Times are the video's own."""
     times = frame_times(video)
-    rows = [json.loads(line) for line in (DATA / "splash" / name / "frames.jsonl").read_text().splitlines()]
+    folder = DATA / "splash" / name
+    rows = [json.loads(line) for line in (folder / "frames.jsonl").read_text().splitlines()]
     rows = rows[:len(times)]
-    events = json.loads((DATA / "splash" / name / "summary.json").read_text())
+    times = times[:len(rows)]
+    parts = np.loadtxt(folder / "flow_prob.csv", delimiter=",", skiprows=1)[:len(rows), :3]
+    count = np.loadtxt(folder / "flow_info.csv", delimiter=",", skiprows=1)[:len(rows), 4]
+    events = json.loads((folder / "summary.json").read_text())
     at = lambda frames: [round(float(times[f]), 3) for f in frames if f < len(times)]
-    return {"t": np.round(times[:len(rows)], 3).tolist(), "prob": [r["prob"] for r in rows],
-            "poly": [r["poly"] for r in rows],
+    return {"t": np.round(times, 3).tolist(), "prob": [r["prob"] for r in rows],
+            "parts": np.round(parts, 3).tolist(), "count": count.astype(int).tolist(),
+            "poly": [r["poly"] for r in rows], "ground": splash_on_water(name, times, rows, poses),
             **{key: at(events[key]) for key in ("peaks", "not_feeding", "shock")}}
 
 
@@ -239,8 +281,10 @@ def prepare() -> None:
         },
         "map_to_enu": {"scale": scale, "rotation": R.tolist(), "translation": t.tolist()},
     }
+    splash = {name: splash_track(name, video, scene["cameras"][name]["poses"])
+              for name, video in (("drone", DRONE_VIDEO), ("dog", DOG_VIDEO))}
+    scene["water_z"] = WATER_Z
     (OUT / "scene.json").write_text(json.dumps(scene) + "\n")
-    splash = {"drone": splash_track("drone", DRONE_VIDEO), "dog": splash_track("dog", DOG_VIDEO)}
     (OUT / "splash.json").write_text(json.dumps(splash, separators=(",", ":")) + "\n")
 
 
