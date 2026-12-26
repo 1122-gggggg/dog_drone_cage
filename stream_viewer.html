@@ -25,7 +25,10 @@
     .state { color: #ff9b7a; }
     .part { display: grid; grid-template-columns: 6em 1fr 3em; align-items: center; gap: 6px; }
     .part i { height: 6px; background: #1b2837; border-radius: 3px; overflow: hidden; }
-    .part u { display: block; height: 100%; width: 0; background: #7d8cff; }
+    .part u { display: block; height: 100%; width: 0; }
+    /* one colour per camera for its splashes, bars and curve */
+    #droneBar0, #droneBar1, #droneBar2 { background: #ff2828; }
+    #dogBar0, #dogBar1, #dogBar2 { background: #aa46ff; }
     .part span:last-child { text-align: right; font-family: ui-monospace, monospace; }
     .history { display: block; width: 100%; height: 64px; cursor: pointer; }
     figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding-bottom: 3px; }
@@ -33,7 +36,6 @@
     video { display: block; width: 100%; max-height: 38vh; background: #000; border-radius: 6px; object-fit: contain; }
     .blank { position: absolute; inset: 0; display: none; place-items: center; background: #000; border-radius: 6px; color: #8fa4b9; font-size: 14px; }
     .splash, .boxes { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
-    .splash { mix-blend-mode: screen; }
     .pose { font: 12px/1.5 ui-monospace, monospace; color: #b8c7d6; padding-top: 3px; }
     footer { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 9px 14px; background: #111923; font-size: 13px; }
     button, select, input[type="number"] { color: #e6edf3; background: #1b2837; border: 1px solid #35485c; border-radius: 6px; padding: 5px 10px; }
@@ -52,7 +54,7 @@
         <div><span class="swatch" style="background:#ff2020"></span>機器狗（灰色 Go2，紅箭頭為朝向，紅線為最近 8 秒路徑）</div>
         <div>點雲：空拍稠密建圖（DMap，11/05）</div>
         <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
-        <div>水面水花：<span class="swatch" style="background:#35d0ba"></span>空拍機看到　<span class="swatch" style="background:#ffb454"></span>機器狗看到（填色藍→紅為投餵機率低→高）</div>
+        <div>水花：<span class="swatch" style="background:#ff2828"></span>空拍機看到（紅）　<span class="swatch" style="background:#aa46ff"></span>機器狗看到（紫）</div>
         <div><span class="swatch" style="background:#ffe14d"></span>空拍機此刻看到的白色箱網</div>
         <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
       </div>
@@ -62,6 +64,7 @@
     <aside id="side">
       <figure>
         <figcaption><b style="color:#ff5050">空拍機</b><span id="droneClock"></span></figcaption>
+
         <div class="view">
           <div class="screen">
             <video id="drone" src="/drone.mp4" muted playsinline preload="auto"></video>
@@ -81,7 +84,7 @@
         <div class="pose" id="dronePose">—</div>
       </figure>
       <figure>
-        <figcaption><b style="color:#ff5050">機器狗</b><span id="dogClock"></span></figcaption>
+        <figcaption><b style="color:#c07cff">機器狗</b><span id="dogClock"></span></figcaption>
         <div class="view">
           <div class="screen">
             <video id="dog" src="/dog.mp4" muted playsinline preload="auto"></video>
@@ -492,11 +495,11 @@ function videoOutlines(name, kind, track, shown) {
   return { context, i };
 }
 
-// splash coloured by feeding probability; white boxes outlined (segmented on the drone video only)
+// splash in the camera's colour; white boxes outlined (segmented on the drone video only)
 function drawVideoOverlays(name) {
   const water = videoOutlines(name, 'Splash', splash[name], $('showSplash').checked);
   if (water) {
-    water.context.fillStyle = splashColour(splash[name].prob[water.i], 0.6);
+    water.context.fillStyle = splashColour(name, 0.55);
     water.context.fill('evenodd');
   }
   const box = name === 'drone' && videoOutlines(name, 'Boxes', boxes, $('showBoxes').checked);
@@ -507,10 +510,8 @@ function drawVideoOverlays(name) {
 }
 
 const BOX_COLOUR = '#ffe14d';
-const splashColour = (probability, alpha) => {
-  const score = probability / 2;
-  return `rgba(${Math.round(score * 255)}, 0, ${Math.round((1 - score) * 255)}, ${alpha})`;
-};
+const SPLASH_RGB = { drone: '255, 40, 40', dog: '170, 70, 255' };
+const splashColour = (name, alpha) => `rgba(${SPLASH_RGB[name]}, ${alpha})`;
 
 // path of east/north rings lying at height z, as seen in the map view
 function mapRings(g, rings, z, m, width, height) {
@@ -537,13 +538,13 @@ function drawMapOverlays(viewProj, width, height) {
   const g = overlay.getContext('2d');
   g.clearRect(0, 0, width, height);
   g.lineWidth = 2;
-  for (const [name, outline] of [['drone', '#35d0ba'], ['dog', '#ffb454']]) {
+  for (const name of ['drone', 'dog']) {
     if (!inVideo(name)) continue;
     if ($('showSplash').checked) {
       const track = splash[name], i = frameAt(track, videos[name].currentTime);
       mapRings(g, track.ground[i], scene.water_z, viewProj, width, height);
-      g.fillStyle = splashColour(track.prob[i], 0.65); g.fill('evenodd');
-      g.strokeStyle = outline; g.stroke();
+      g.fillStyle = splashColour(name, 0.65); g.fill('evenodd');
+      g.strokeStyle = splashColour(name, 1); g.stroke();
     }
     if (name === 'drone' && $('showBoxes').checked) {
       mapRings(g, boxes.ground[frameAt(boxes, videos.drone.currentTime)], scene.box_z, viewProj, width, height);
@@ -576,7 +577,7 @@ function drawHistory(name, t) {
   g.clearRect(0, 0, width, height);
   g.fillStyle = '#263241'; g.fillRect(0, y(0.5), width, 1);
   if (t < 0) return;
-  g.strokeStyle = name === 'drone' ? '#35d0ba' : '#ffb454'; g.lineWidth = 1.2; g.beginPath();
+  g.strokeStyle = splashColour(name, 1); g.lineWidth = 1.2; g.beginPath();
   let pen = false;
   for (let c = 0; c <= Math.min(x(t), width - 1); c++) {
     const p = curves[name][c];
