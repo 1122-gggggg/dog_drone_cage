@@ -329,17 +329,26 @@ def identify(name: str, times: np.ndarray, outlines: list, poses: list, boxes: l
     return numbers, turns
 
 
+def web_video(source: Path, out: Path) -> None:
+    """A small copy for the browser, made once. Every frame keeps its time (the viewer looks its
+    data up by frame time; the dog recording has a variable frame rate), the index comes first and
+    a key frame every 24 frames keeps seeking quick."""
+    if out.is_file():
+        return
+    part = out.with_suffix(".part.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-map", "0:v:0", "-vf", "scale=960:-2",
+                    "-fps_mode", "passthrough", "-enc_time_base", "1:90000", "-video_track_timescale", "90000",
+                    "-c:v", "libx264",
+                    "-preset", "slow", "-crf", "28", "-g", "24", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                    str(part)], check=True)
+    part.rename(out)
+
+
 def prepare() -> None:
     OUT.mkdir(exist_ok=True)
     (OUT / "ground.png").unlink(missing_ok=True)
-    if not (OUT / "drone.mp4").is_file():
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(DRONE_VIDEO), "-map", "0:v:0", "-vf", "scale=960:-2",
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-g", "24", "-pix_fmt", "yuv420p",
-                        "-movflags", "+faststart", str(OUT / "drone.part.mp4")], check=True)
-        (OUT / "drone.part.mp4").rename(OUT / "drone.mp4")
-    # same streams and timestamps, index moved to the front so browsers can start at once
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(DOG_VIDEO), "-map", "0:v:0", "-c", "copy",
-                    "-movflags", "+faststart", str(OUT / "dog.mp4")], check=True)
+    for name, source in (("drone", DRONE_VIDEO), ("dog", DOG_VIDEO)):
+        web_video(source, OUT / f"{name}.mp4")
 
     model = pycolmap.Reconstruction(str(DRONE_MODEL))
     cloud = dense_cloud()
