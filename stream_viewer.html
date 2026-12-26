@@ -654,13 +654,13 @@ function drawHistory(name, t) {
 }
 
 const PEN_ROWS = ['投餵機率', '強度 ×0.5', '密度 ×0.3', '塊數 ×0.2', '水花塊數', '狀態'];
-const penName = (pen) => pen.boxes.map((n) => `#${n}`).join('·');
+const penName = (k) => `箱網${k + 1}`;
 
 // one table per camera: a column per pen
 function makePenTables() {
-  splash.pens.forEach((pen, k) => { $('pen' + k).textContent = penName(pen); });
+  splash.pens.forEach((pen, k) => { $('pen' + k).textContent = `${penName(k)}（${pen.boxes.map((n) => `#${n}`).join('·')}）`; });
   for (const name of ['drone', 'dog']) {
-    const head = splash.pens.map((pen, k) => `<th style="color:${PEN_COLOUR[k]}">${penName(pen)}</th>`).join('');
+    const head = splash.pens.map((pen, k) => `<th style="color:${PEN_COLOUR[k]}">${penName(k)}</th>`).join('');
     const rows = PEN_ROWS.map((label, r) => `<tr${r ? '' : ' class="big"'}><th>${label}</th>`
       + splash.pens.map((_, k) => `<td id="${name}-${k}-${r}">—</td>`).join('') + '</tr>');
     $(name + 'Pens').innerHTML = `<tr><th></th>${head}</tr>${rows.join('')}`;

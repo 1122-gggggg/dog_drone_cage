@@ -6,3 +6,4 @@ __pycache__/
 splash/model/*.pth
 cage_seg/model/*.pt
 .venv*/
+/report
