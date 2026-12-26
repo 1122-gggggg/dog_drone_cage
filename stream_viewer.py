@@ -21,11 +21,12 @@ DATA = ROOT / "stream_viewer"
 PASSWORD = os.environ.get("VIEWER_PASSWORD", "")
 ROUTES = {
     "/": (ROOT / "stream_viewer.html", "text/html; charset=utf-8"),
-    "/scene.json": (DATA / "scene.json", "application/json"),
-    "/cloud.ply": (DATA / "cloud.ply", "application/octet-stream"),
-    "/dog_cloud.ply": (DATA / "dog_cloud.ply", "application/octet-stream"),
-    "/pens.json": (DATA / "pens.json", "application/json"),
-    "/boxes.json": (DATA / "boxes.json", "application/json"),
+    # gzipped files; the page unpacks them itself, as it has to on a static host
+    "/scene.json.gz": (DATA / "scene.json.gz", "application/gzip"),
+    "/cloud.bin.gz": (DATA / "cloud.bin.gz", "application/gzip"),
+    "/dog_cloud.bin.gz": (DATA / "dog_cloud.bin.gz", "application/gzip"),
+    "/pens.json.gz": (DATA / "pens.json.gz", "application/gzip"),
+    "/boxes.json.gz": (DATA / "boxes.json.gz", "application/gzip"),
     "/drone.mp4": (DATA / "drone.mp4", "video/mp4"),
     "/dog.mp4": (DATA / "dog.mp4", "video/mp4"),
 }

@@ -34,7 +34,8 @@ def main() -> None:
             shutil.copy(path, Path(folder) / ("index.html" if route == "/" else route[1:]))
         (Path(folder) / "README.md").write_text(CARD)
         api.create_repo(args.space, repo_type="space", space_sdk="static", private=False, exist_ok=True)
-        api.upload_folder(repo_id=args.space, repo_type="space", folder_path=folder, commit_message="Update viewer")
+        api.upload_folder(repo_id=args.space, repo_type="space", folder_path=folder, commit_message="Update viewer",
+                          delete_patterns=["*.ply", "*.json", "*.gz"])  # data files no longer used
     print(f"https://huggingface.co/spaces/{args.space}")
 
 

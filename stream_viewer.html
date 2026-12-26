@@ -350,23 +350,27 @@ function drawParts(parts, model, viewProj) {
   }
 }
 
+// a cloud packed by build_viewer.py: count, coordinate step, then x, y, z (16-bit differences) and r, g, b
 function loadCloud(buffer) {
-  const header = new TextDecoder('ascii').decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 4096)));
-  const marker = 'end_header\n', markerAt = header.indexOf(marker);
-  const count = Number(header.match(/element vertex (\d+)/)?.[1]);
-  if (markerAt < 0 || !Number.isSafeInteger(count) || count <= 0) throw new Error('PLY 標頭無效');
-  const start = markerAt + marker.length, record = 15;  // float xyz + uchar rgb
-  if (start + count * record > buffer.byteLength) throw new Error('PLY 資料截斷');
+  const head = new DataView(buffer), count = head.getUint32(0, true), unit = head.getFloat32(4, true);
+  if (!count || buffer.byteLength !== 8 + count * 9) throw new Error('點雲資料截斷');
+  const points = [0, 1, 2].map((k) => {
+    const values = new Int16Array(buffer, 8 + 2 * k * count, count);
+    for (let i = 1; i < count; i++) values[i] += values[i - 1];  // wraps in 16 bits, as packed
+    return values;
+  });
+  const [red, green, blue] = [0, 1, 2].map((k) => new Uint8Array(buffer, 8 + (6 + k) * count, count));
   // WebGL needs a stride that is a multiple of the float size, so pad each vertex to 16 bytes.
   // The file is sorted in space; visiting it with a golden-ratio stride makes every prefix of the
   // buffer an even sample of the whole cloud, which is what gets drawn while the view is moving.
-  const source = new Uint8Array(buffer, start, count * record), vertices = new Uint8Array(count * 16);
+  const vertices = new ArrayBuffer(count * 16), floats = new Float32Array(vertices), bytes = new Uint8Array(vertices);
   const gcd = (a, b) => (b ? gcd(b, a % b) : a);
   let step = Math.max(1, Math.round(count * 0.618));
   while (gcd(step, count) !== 1) step++;
   for (let i = 0; i < count; i++) {
-    const from = (i * step) % count * record, to = i * 16;
-    for (let k = 0; k < record; k++) vertices[to + k] = source[from + k];
+    const from = (i * step) % count;
+    floats[i * 4] = points[0][from] * unit; floats[i * 4 + 1] = points[1][from] * unit; floats[i * 4 + 2] = points[2][from] * unit;
+    bytes[i * 16 + 12] = red[from]; bytes[i * 16 + 13] = green[from]; bytes[i * 16 + 14] = blue[from];
   }
   const p = program(`#version 300 es
     in vec3 aPosition; in vec3 aColor; uniform mat4 uViewProj; uniform float uSize; out vec3 vColor;
@@ -885,18 +889,23 @@ function bindControls() {
 async function init() {
   if (!gl) { fail('需要支援 WebGL 2 的瀏覽器'); return; }
   try {
-    const urls = ['/scene.json', '/cloud.ply', '/dog_cloud.ply', '/pens.json', '/boxes.json'];
-    const responses = await Promise.all(urls.map((url) => fetch(url)));
-    if (responses.some((r) => !r.ok)) throw new Error('地圖資料載入失敗');
-    const [sceneResponse, cloudResponse, dogCloudResponse, splashResponse, boxResponse] = responses;
-    scene = await sceneResponse.json();
-    splash = await splashResponse.json();
-    boxes = await boxResponse.json();
+    // gzipped files; a server that declares them as such has had the browser unpack them already
+    const load = async (url) => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('地圖資料載入失敗');
+      const packed = await response.arrayBuffer(), magic = new Uint8Array(packed, 0, 2);
+      if (magic[0] !== 0x1f || magic[1] !== 0x8b) return packed;
+      return new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    };
+    const json = async (url) => JSON.parse(new TextDecoder().decode(await load(url)));
+    const [sceneData, cloudData, dogCloudData, splashData, boxData] = await Promise.all(
+      [json('/scene.json.gz'), load('/cloud.bin.gz'), load('/dog_cloud.bin.gz'), json('/pens.json.gz'), json('/boxes.json.gz')]);
+    scene = sceneData; splash = splashData; boxes = boxData;
     makePenTables();
     const mesh = makeMeshProgram();
-    renderer = { cloud: loadCloud(await cloudResponse.arrayBuffer()), lines: makeLines(), mesh, dog: makeDog(mesh),
+    renderer = { cloud: loadCloud(cloudData), lines: makeLines(), mesh, dog: makeDog(mesh),
       cache: makeCache(),
-      dogCloud: loadCloud(await dogCloudResponse.arrayBuffer()),
+      dogCloud: loadCloud(dogCloudData),
       droneGlyph: makeGlyph(mesh, scene.cameras.drone.tan, colours.drone.slice(0, 3), 40),
       arrow: makeArrow(mesh, colours.dog.slice(0, 3)) };
     $('timeline').max = Math.max(...Object.values(scene.cameras).map((c) => c.start + c.duration));

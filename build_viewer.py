@@ -13,7 +13,9 @@ feeding.py.
 
 Usage (engine python): build_viewer.py   (writes stream_viewer/)
 """
+import gzip
 import json
+import struct
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -41,6 +43,7 @@ SPLASH_RANGE_M = 25.0  # rays that graze the water farther out than this are too
 BOX_Z = 0.0
 BOX_GATE_PX = 40  # of 640x360: how far a detection may be from where its map box projects
 LENS_FILES = {"drone": "drone_camera.json", "dog": "go2_camera.json"}
+WEB_CLOUD_M = 0.01  # coordinate step of the clouds the browser loads
 DENSE_PLY = DATA / "out/cage/run/products/map/dense/dense.ply"
 # The drone file is stamped at the start (14:42:59). The dog video's start on that timeline is
 # measured by sync_videos.py from the drone flying through the dog's view (its file stamp,
@@ -344,6 +347,28 @@ def web_video(source: Path, out: Path) -> None:
     part.rename(out)
 
 
+def pack_cloud(ply: Path) -> bytes:
+    """A cloud written by write_ply, small for the web: point count and coordinate step, then column
+    by column the x, y, z of the points (16-bit, each the difference from the point before) and their
+    colours. Sorted into 0.5 m tiles so that the differences are small."""
+    raw = ply.read_bytes()
+    data = np.frombuffer(raw, np.dtype([("p", "<f4", 3), ("c", "u1", 3)]), offset=raw.index(b"end_header\n") + 11)
+    steps = np.round(data["p"] / WEB_CLOUD_M).astype(np.int32)
+    assert np.abs(steps).max() < 32768, f"{ply.name} reaches too far for 16-bit coordinates"
+    order = np.lexsort((steps[:, 0], steps[:, 1] // 50, steps[:, 0] // 50))
+    # the differences may wrap around 16 bits; the running sum in 16 bits restores the coordinates
+    moves = np.diff(steps[order], axis=0, prepend=0).astype(np.int16)
+    return struct.pack("<If", len(data), WEB_CLOUD_M) + moves.T.tobytes() + data["c"][order].T.tobytes()
+
+
+def write_web_data() -> None:
+    """The gzipped files the page loads (static hosts send files as they are)."""
+    for name in ("scene.json", "pens.json", "boxes.json"):
+        (OUT / f"{name}.gz").write_bytes(gzip.compress((OUT / name).read_bytes(), 9, mtime=0))
+    for name in ("cloud", "dog_cloud"):
+        (OUT / f"{name}.bin.gz").write_bytes(gzip.compress(pack_cloud(OUT / f"{name}.ply"), 9, mtime=0))
+
+
 def prepare() -> None:
     OUT.mkdir(exist_ok=True)
     (OUT / "ground.png").unlink(missing_ok=True)
@@ -400,7 +425,7 @@ def prepare() -> None:
     (OUT / "scene.json").write_text(json.dumps(scene) + "\n")
     (OUT / "pens.json").write_text(json.dumps(splash, separators=(",", ":")) + "\n")
     (OUT / "boxes.json").write_text(json.dumps(boxes, separators=(",", ":")) + "\n")
-    (OUT / "splash.json").unlink(missing_ok=True)
+    write_web_data()
 
 
 if __name__ == "__main__":
