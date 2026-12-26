@@ -4,8 +4,13 @@ detection, feeding probability and white cage boxes on both.
 
 Plays the finished data in stream_viewer/ (made by build_viewer.py): no GPU, no inference and
 no packages beyond Python 3.8+. Usage: python stream_viewer.py [--port 8020] [--no-browser]
+It listens on this computer only (share.sh publishes it). With VIEWER_PASSWORD set in the
+environment, the browser has to give that password (any user name).
 """
 import argparse
+import base64
+import hmac
+import os
 import sys
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "stream_viewer"
+PASSWORD = os.environ.get("VIEWER_PASSWORD", "")
 ROUTES = {
     "/": (ROOT / "stream_viewer.html", "text/html; charset=utf-8"),
     "/scene.json": (DATA / "scene.json", "application/json"),
@@ -28,7 +34,23 @@ ROUTES = {
 class Handler(BaseHTTPRequestHandler):
     """Fixed routes with single byte ranges, which video seeking needs."""
 
+    def authorized(self) -> bool:
+        kind, _, given = self.headers.get("Authorization", "").partition(" ")
+        if kind.lower() != "basic":
+            return False
+        try:
+            password = base64.b64decode(given).partition(b":")[2]
+        except ValueError:
+            return False
+        return hmac.compare_digest(password, PASSWORD.encode())
+
     def do_GET(self) -> None:
+        if PASSWORD and not self.authorized():
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="viewer", charset="UTF-8"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         route = ROUTES.get(self.path.split("?")[0])
         if route is None:
             self.send_error(404)

@@ -811,7 +811,9 @@ function bindControls() {
     if (drag.pan) {
       const right = [-Math.sin(view.yaw), Math.cos(view.yaw), 0];
       const up = cross([Math.cos(view.pitch)*Math.cos(view.yaw), Math.cos(view.pitch)*Math.sin(view.yaw), Math.sin(view.pitch)], right);
-      view.target = add(view.target, add(scale(right, -dx*view.distance/canvas.clientHeight), scale(up, -dy*view.distance/canvas.clientHeight)));
+      // the point under the mouse stays under it: metres per pixel at the target, screen y downward
+      const metres = 2 * Math.tan(Math.PI/8) * view.distance / canvas.clientHeight;
+      view.target = add(view.target, add(scale(right, -dx*metres), scale(up, dy*metres)));
     } else { view.yaw -= dx*0.006; view.pitch = clamp(view.pitch + dy*0.006, -1.5, 1.5); }
   };
   canvas.onpointerup = () => { drag = null; };

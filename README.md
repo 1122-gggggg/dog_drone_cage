@@ -41,6 +41,16 @@
 
 「水花」和「白色箱網」勾選框可分別關閉影片和地圖上的標示。
 
+## 讓別的電腦打開（伺服器留在本機）
+
+```bash
+bash share.sh
+```
+
+需要 [`cloudflared`](https://github.com/cloudflare/cloudflared/releases)（免帳號）。腳本印出密碼，接著在記錄裡印出一個
+`https://….trycloudflare.com` 網址；把網址和密碼給對方，任何電腦的瀏覽器都能看（帳號欄隨意填）。本機要開著，
+按 Ctrl+C 停止分享。每次重新執行網址都會變；要固定密碼就先設 `VIEWER_PASSWORD`。影像裡有人員和場域，只分享給需要看的人。
+
 ## 重跑（需要 NVIDIA 顯示卡，Linux）
 
 ```bash
