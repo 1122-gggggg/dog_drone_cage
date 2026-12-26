@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Show the drone and robot-dog videos, time-aligned, next to both cameras in the 3D map.
+"""Show the drone and robot-dog videos, time-aligned, next to both cameras in the 3D map, with splash
+detection and feeding probability on both.
 
 Plays the finished data in stream_viewer/ (made by build_viewer.py): no GPU, no inference and
 no packages beyond Python 3.8+. Usage: python stream_viewer.py [--port 8020] [--no-browser]
@@ -17,6 +18,7 @@ ROUTES = {
     "/scene.json": (DATA / "scene.json", "application/json"),
     "/cloud.ply": (DATA / "cloud.ply", "application/octet-stream"),
     "/dog_cloud.ply": (DATA / "dog_cloud.ply", "application/octet-stream"),
+    "/splash.json": (DATA / "splash.json", "application/json"),
     "/drone.mp4": (DATA / "drone.mp4", "video/mp4"),
     "/dog.mp4": (DATA / "dog.mp4", "video/mp4"),
 }

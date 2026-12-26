@@ -17,8 +17,10 @@
     figure { margin: 0; }
     figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding-bottom: 3px; }
     .screen { position: relative; }
-    video { display: block; width: 100%; max-height: 36vh; background: #000; border-radius: 6px; object-fit: contain; }
+    video { display: block; width: 100%; max-height: 30vh; background: #000; border-radius: 6px; object-fit: contain; }
     .blank { position: absolute; inset: 0; display: none; place-items: center; background: #000; border-radius: 6px; color: #8fa4b9; font-size: 14px; }
+    .splash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; mix-blend-mode: screen; }
+    #feed { display: block; width: 100%; height: 96px; flex: none; background: #0f1620; border-radius: 6px; cursor: pointer; }
     .pose { font: 12px/1.5 ui-monospace, monospace; color: #b8c7d6; padding-top: 3px; }
     footer { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 9px 14px; background: #111923; font-size: 13px; }
     button, select, input[type="number"] { color: #e6edf3; background: #1b2837; border: 1px solid #35485c; border-radius: 6px; padding: 5px 10px; }
@@ -34,7 +36,7 @@
       <div id="legend">
         <div><span class="swatch" style="background:#ff2020"></span>空拍機（相機圖樣：畫面框，紅線為最近 8 秒路徑）</div>
         <div><span class="swatch" style="background:#ff2020"></span>機器狗（灰色 Go2，紅箭頭為朝向，紅線為最近 8 秒路徑）</div>
-        <div>點雲：空拍稠密建圖（GlueMap，11/05）</div>
+        <div>點雲：空拍稠密建圖（DMap，11/05）</div>
         <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
         <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
       </div>
@@ -45,6 +47,7 @@
         <figcaption><b style="color:#ff5050">空拍機</b><span id="droneClock"></span></figcaption>
         <div class="screen">
           <video id="drone" src="/drone.mp4" muted playsinline preload="auto"></video>
+          <canvas class="splash" id="droneSplash" width="640" height="360"></canvas>
           <div class="blank" id="droneBlank"></div>
         </div>
         <div class="pose" id="dronePose">—</div>
@@ -53,10 +56,13 @@
         <figcaption><b style="color:#ff5050">機器狗</b><span id="dogClock"></span></figcaption>
         <div class="screen">
           <video id="dog" src="/dog.mp4" muted playsinline preload="auto"></video>
+          <canvas class="splash" id="dogSplash" width="640" height="360"></canvas>
           <div class="blank" id="dogBlank"></div>
         </div>
         <div class="pose" id="dogPose">—</div>
       </figure>
+      <div class="pose">投餵機率：<span style="color:#35d0ba">空拍機</span>／<span style="color:#ffb454">機器狗</span>；▲ 投餵高峰，紅點為受驚，底部灰條為停止投餵。點圖可跳到該時刻。</div>
+      <canvas id="feed"></canvas>
       <div class="pose">兩支影片用機器狗畫面中拍到的空拍機對時（機器狗於空拍開始後 54.3 秒開錄）。可用「機器狗偏移」再微調。</div>
     </aside>
   </main>
@@ -75,6 +81,7 @@
     <label><input id="follow" type="checkbox"> 跟隨空拍機</label>
     <label><input id="followDog" type="checkbox"> 跟隨機器狗</label>
     <label><input id="dogCloud" type="checkbox"> 機器狗點雲</label>
+    <label><input id="showSplash" type="checkbox" checked> 水花</label>
     <span id="status">載入中…</span>
   </footer>
 <script type="module">
@@ -82,7 +89,8 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('map'), videos = { drone: $('drone'), dog: $('dog') };
 const gl = canvas.getContext('webgl2', { antialias: true });
 const colours = { drone: [1, 0.12, 0.12, 1], dog: [1, 0.12, 0.12, 1] };
-let scene, renderer, view, clock = 0, playing = false, last = null;
+const DRONE_PIXEL_M = 0.033;  // largest metres per glyph pixel: farther out the drone symbol shrinks with the map
+let scene, splash, renderer, view, clock = 0, playing = false, last = null;
 
 function fail(message) {
   $('status').textContent = '錯誤';
@@ -420,6 +428,78 @@ function syncVideos() {
   }
 }
 
+// index of the last frame at or before t in one camera's splash result
+function frameAt(track, t) {
+  let lo = 0, hi = track.t.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (track.t[mid] <= t + 1e-3) lo = mid; else hi = mid - 1; }
+  return lo;
+}
+
+// splash outlines over the video frame on screen, coloured by feeding probability
+const drawnSplash = {};
+function drawSplash(name) {
+  const track = splash[name], inside = inVideo(name);
+  const i = inside && $('showSplash').checked ? frameAt(track, videos[name].currentTime) : -1;
+  if (drawnSplash[name] === i) return;
+  drawnSplash[name] = i;
+  const context = $(name + 'Splash').getContext('2d');
+  context.clearRect(0, 0, 640, 360);
+  if (i < 0 || !track.poly[i].length) return;
+  const score = track.prob[i] / 2;
+  context.fillStyle = `rgba(${Math.round(score * 255)}, 0, ${Math.round((1 - score) * 255)}, 0.6)`;
+  context.beginPath();
+  for (const ring of track.poly[i]) {
+    context.moveTo(ring[0], ring[1]);
+    for (let k = 2; k < ring.length; k += 2) context.lineTo(ring[k], ring[k + 1]);
+    context.closePath();
+  }
+  context.fill('evenodd');
+}
+
+// both cameras' feeding probability on the shared clock; the curves are kept while only the cursor moves
+let feedImage = null, feedKey = '';
+function drawFeed() {
+  const canvas = $('feed'), width = Math.round(canvas.clientWidth), height = canvas.clientHeight;
+  const end = Number($('timeline').max), offset = Number($('offset').value || 0);
+  const x = (t) => t / end * width, y = (p) => height - 10 - p * (height - 18);
+  const key = `${width},${height},${offset}`;
+  if (key !== feedKey) {
+    feedKey = key;
+    feedImage = new OffscreenCanvas(width, height);
+    const g = feedImage.getContext('2d');
+    for (const [name, colour] of [['drone', '#35d0ba'], ['dog', '#ffb454']]) {
+      const track = splash[name], start = scene.cameras[name].start + (name === 'dog' ? offset : 0);
+      const sums = new Float32Array(width), counts = new Uint16Array(width);
+      track.t.forEach((t, i) => {
+        const column = Math.floor(x(start + t));
+        if (column >= 0 && column < width) { sums[column] += track.prob[i]; counts[column]++; }
+      });
+      g.strokeStyle = colour; g.lineWidth = 1.2; g.beginPath();
+      let pen = false;
+      for (let c = 0; c < width; c++) {
+        if (!counts[c]) { pen = false; continue; }
+        if (pen) g.lineTo(c, y(sums[c] / counts[c])); else g.moveTo(c, y(sums[c] / counts[c]));
+        pen = true;
+      }
+      g.stroke();
+      g.fillStyle = colour;
+      for (const t of track.peaks) {
+        const px = x(start + t), py = y(track.prob[frameAt(track, t)]) - 4;
+        g.beginPath(); g.moveTo(px, py); g.lineTo(px - 4, py - 7); g.lineTo(px + 4, py - 7); g.fill();
+      }
+      g.fillStyle = '#ff4040';
+      for (const t of track.shock) g.fillRect(x(start + t) - 1, y(track.prob[frameAt(track, t)]) - 1, 3, 3);
+      g.fillStyle = '#8899aa';
+      for (const t of track.not_feeding) g.fillRect(x(start + t), height - (name === 'drone' ? 8 : 4), 1, 3);
+    }
+  }
+  const g = canvas.getContext('2d');
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  g.clearRect(0, 0, width, height);
+  g.drawImage(feedImage, 0, 0);
+  g.fillStyle = '#e6edf3'; g.fillRect(x(clock), 0, 1, height);
+}
+
 const wall = (seconds) => {
   const [h, m, s] = scene.clock.split(':').map(Number);
   const total = h * 3600 + m * 60 + s + Math.floor(seconds);
@@ -443,7 +523,8 @@ function preset(name) {
 
 function drawCamera(name, viewProj) {
   const camera = scene.cameras[name], t = timeOf(name), label = $(name + 'Pose');
-  $(name + 'Clock').textContent = inVideo(name) ? `${wall(clock)}　影片 ${t.toFixed(1)} s` : wall(clock);
+  $(name + 'Clock').textContent = inVideo(name)
+    ? `${wall(clock)}　影片 ${t.toFixed(1)} s　投餵機率 ${splash[name].prob[frameAt(splash[name], t)].toFixed(2)}` : wall(clock);
   if (name === 'drone') {  // the dog's path is drawn on the deck by drawBodies
     const trail = camera.poses.filter((row) => row[0] <= t && row[0] > t - TRAIL_S).flatMap((row) => row.slice(1, 4));
     drawLine(trail, gl.LINE_STRIP, colours[name], viewProj);
@@ -481,7 +562,7 @@ function drawBodies(drone, dog, viewProj, pixel) {
   }
   gl.clear(gl.DEPTH_BUFFER_BIT);
   if (drone) {
-    const [right, down, forward] = drone.R, u = pixel(drone.c);
+    const [right, down, forward] = drone.R, u = Math.min(pixel(drone.c), DRONE_PIXEL_M);
     drawParts(renderer.droneGlyph, [...scale(right, u), 0, ...scale(down, u), 0, ...scale(forward, u), 0, ...drone.c, 1], viewProj);
   }
   if (dog) {
@@ -490,7 +571,7 @@ function drawBodies(drone, dog, viewProj, pixel) {
     const [right, down, forward] = dog.R, k = clamp(65 * pixel(dog.c) / 0.6, 0.65, 1.6);
     const lens = sub(dog.c, scale(down, FEET * (k - 1)));
     drawDog(renderer.dog, [...scale(forward, k), 0, ...scale(right, -k), 0, ...scale(down, -k), 0, ...lens, 1], dog, viewProj);
-    const u = pixel(lens);
+    const u = Math.min(pixel(lens), 1.6 * 0.6 / 65);  // stops growing when the body does
     drawParts(renderer.arrow, [...scale(forward, u), 0, ...scale(right, -u), 0, ...scale(down, -u), 0, ...lens, 1], viewProj);
   }
 }
@@ -522,6 +603,7 @@ function render(now) {
 
   const drone = drawCamera('drone', viewProj), dog = drawCamera('dog', viewProj);
   drawBodies(drone, dog, viewProj, pixel);
+  drawSplash('drone'); drawSplash('dog'); drawFeed();
   if (document.activeElement !== $('timeline')) $('timeline').value = clock;
   $('time').textContent = `${wall(clock)}（${clock.toFixed(1)} s）`;
 }
@@ -535,6 +617,7 @@ function bindControls() {
   $('follow').onchange = () => { if ($('follow').checked) $('followDog').checked = false; };
   $('followDog').onchange = () => { if ($('followDog').checked) $('follow').checked = false; };
   $('site').addEventListener('click', () => { $('follow').checked = $('followDog').checked = false; });
+  $('feed').onclick = (e) => { clock = e.offsetX / $('feed').clientWidth * Number($('timeline').max); };
   let drag = null;
   canvas.oncontextmenu = (e) => e.preventDefault();
   canvas.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 }; canvas.setPointerCapture(e.pointerId); };
@@ -554,10 +637,11 @@ function bindControls() {
 async function init() {
   if (!gl) { fail('需要支援 WebGL 2 的瀏覽器'); return; }
   try {
-    const responses = await Promise.all(['/scene.json', '/cloud.ply', '/dog_cloud.ply'].map((url) => fetch(url)));
+    const responses = await Promise.all(['/scene.json', '/cloud.ply', '/dog_cloud.ply', '/splash.json'].map((url) => fetch(url)));
     if (responses.some((r) => !r.ok)) throw new Error('地圖資料載入失敗');
-    const [sceneResponse, cloudResponse, dogCloudResponse] = responses;
+    const [sceneResponse, cloudResponse, dogCloudResponse, splashResponse] = responses;
     scene = await sceneResponse.json();
+    splash = await splashResponse.json();
     const mesh = makeMeshProgram();
     renderer = { cloud: loadCloud(await cloudResponse.arrayBuffer()), lines: makeLines(), mesh, dog: makeDog(mesh),
       cache: makeCache(),

@@ -1,33 +1,40 @@
 # dog_drone_cage
 
-養殖箱網的空拍機＋機器狗（Unitree Go2）定位：用空拍影片建地圖，定位兩台相機，在網頁上按時間同步播放。
-建圖與定位使用 [wulai-sfm-localization](https://github.com/1122-gggggg/wulai-sfm-localization)（submodule，固定版本）。
+養殖箱網的空拍機＋機器狗（Unitree Go2）定位與水花偵測：用空拍影片建地圖，定位兩台相機，偵測兩支影片的水花並估計投餵機率，
+在網頁上按時間同步播放。
+
+- 相機位姿（建圖）：[DMap](https://github.com/cvg/dmap)（[arXiv 2612.35478](https://arxiv.org/abs/2612.35478)，VGGT-Omega）。
+- 關鍵影格、EDM 三角化、稠密點雲、定位：[wulai-sfm-localization](https://github.com/1122-gggggg/wulai-sfm-localization)（submodule，固定版本）。
+- 水花偵測：`splash/`（RF-DETR 分割箱網與水花）。
 
 場域位置（澎湖）：約北緯 23.619°、東經 119.523°（取自空拍影片的 GPS，誤差數公尺以上）。
 
-## 只看結果（不用 GPU、不用重新定位）
+## 只看結果（不用 GPU、不用重新推論）
 
 1. 到 [Google Drive 資料夾](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)
-   下載 `dog_drone_cage_viewer.zip`（約 790 MB，不用登入）。Google 提示「無法掃描病毒」時按「仍要下載」。
+   下載 `dog_drone_cage_viewer.zip`（不用登入）。Google 提示「無法掃描病毒」時按「仍要下載」。
 2. 解壓整個 zip，進入 `dog_drone_cage_viewer/`：
    - Windows：雙擊 `start_windows.bat`
    - Linux／macOS：`bash start_linux_mac.sh`
 3. 瀏覽器會自動打開 http://127.0.0.1:8020/。8020 被占用時改用 `python stream_viewer.py --port 8030`。
 
 只需要 Python 3.8 以上和支援 WebGL 2 的瀏覽器（Chrome、Edge、Firefox），不必安裝任何套件。
-畫面是已經算好的定位結果。zip 裡另附完整稠密點雲 `點雲/drone_dense.ply`。
 
-## 重跑建圖或定位（需要 NVIDIA 顯示卡）
+畫面：左邊 3D 地圖與兩台相機；右邊兩支影片（疊上水花輪廓，可用「水花」勾選框關閉）、各自的投餵機率，
+下方是全程投餵機率曲線，點曲線可跳到該時刻。
+
+## 重跑（需要 NVIDIA 顯示卡，Linux）
 
 ```bash
 git clone --recurse-submodules https://github.com/1122-gggggg/dog_drone_cage
 cd dog_drone_cage
-bash wulai-sfm-localization/mapping/安裝.sh      # 安裝引擎（含 EDM），之後的指令都用它的 Python
+bash wulai-sfm-localization/mapping/安裝.sh      # 安裝引擎（含 EDM）
 PY=wulai-sfm-localization/mapping/third_party/envs/engine/bin/python
 ```
 
-地圖、定位檔、權重與原始影片打包成 `dog_drone_cage_files.zip`（約 2.3 GB），
-在[同一個雲端資料夾](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)下載。
+引擎的安裝腳本仍會裝 GlueMap（引擎啟動檢查需要），本專案不執行它。
+
+地圖、定位檔、權重與原始影片打包成 `dog_drone_cage_files.zip`，在[同一個雲端資料夾](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)下載。
 **安裝完成後**才在 repo 根目錄解壓（先解壓會讓安裝程式把 EDM 裝錯位置）：
 
 ```bash
@@ -36,14 +43,15 @@ unzip -o dog_drone_cage_files.zip -d .
 
 | zip 內路徑 | 內容 |
 |---|---|
-| `data/` | 空拍與機器狗的定位地圖、稠密點雲、逐幀定位結果、兩張地圖的對齊 |
+| `data/` | 空拍與機器狗的定位地圖、稠密點雲、逐幀定位結果、兩張地圖的對齊、水花結果 |
 | `videos/` | 空拍 `P2560256.MP4`、`機器狗同時.mp4` |
 | `wulai-sfm-localization/…` | BoQ 與 EDM 權重 |
+| `splash/model/checkpoint_best_total.pth` | 水花偵測權重 |
 
-## 使用
+### 使用
 
 ```bash
-$PY build_viewer.py                     # 由定位結果重建畫面資料（stream_viewer/）
+$PY build_viewer.py                     # 由結果重建畫面資料（stream_viewer/）
 $PY stream_viewer.py                    # http://127.0.0.1:8020/
 $PY localize.py drone                   # 重新定位（依影片實際速度執行）
 $PY localize.py dog
@@ -51,20 +59,61 @@ $PY align_dog.py                        # 重算機器狗地圖到空拍地圖�
 $PY sync_videos.py                      # 由狗畫面裡的空拍機重算兩支影片的時間差
 ```
 
-從影片重建地圖（完成後 `localize.py` 在 `data/site_export/` 不存在時會自動匯出場域）：
+### 水花偵測
+
+水花模型用自己的 Python 環境（權重需要 rfdetr 1.3.0）：
 
 ```bash
-M=wulai-sfm-localization/mapping
-$M/run.sh <只放空拍影片的資料夾> --intrinsics calib/drone_camera.json --out data/out --name cage --dense
-$M/run.sh <只放機器狗影片的資料夾> --intrinsics calib/go2_camera.json --out data/out_dog --name dog
+python3.11 -m venv .venv-splash && .venv-splash/bin/pip install -r splash/requirements.txt
+SP=.venv-splash/bin/python
+
+# 兩支可以同時跑
+$SP splash/splash_detect.py videos/P2560256.MP4 --out data/splash/drone &
+$SP splash/splash_detect.py videos/機器狗同時.mp4 --out data/splash/dog & wait
+
+$SP splash/feeding_class.py data/splash/drone --fps 23.981 --start-time "2026-11-05 14:42:59"
+$SP splash/feeding_class.py data/splash/dog --fps 14.288 --start-time "2026-11-05 14:43:53"
+$PY build_viewer.py
 ```
 
-重建後需要重新點選浮筒（`align_dog.py` 裡的像素座標對應目前這兩支影片）。
+每支影片的輸出：`flow_info.csv`（水花特徵）、`flow_prob.csv`（投餵機率）、`overlay.mp4`（疊圖影片）、
+`summary.json`（投餵高峰、停止投餵、受驚時刻、趨勢斜率）與三張曲線圖。
+箱網面積、魚數、魚體重用 `--box-size`、`--fish-num`、`--fish-size` 指定（預設 49 m²、2500、0.4）。
+
+### 從影片建地圖
+
+DMap 要裝在另一個 Python 環境（Python 3.12 以上、PyTorch 2.13 以上）。先在 Hugging Face 同意
+[facebook/VGGT-Omega](https://huggingface.co/facebook/VGGT-Omega) 的條款（非商業授權）並登入：
+
+```bash
+git clone https://github.com/cvg/dmap ../dmap && git -C ../dmap checkout 0892180
+python3.12 -m venv .venv-dmap && . .venv-dmap/bin/activate
+(cd ../dmap && pip install ./dsolve ".[match,pipeline]" \
+  && pip install --no-deps "git+https://github.com/facebookresearch/vggt-omega@39a0cb8af88554f15ddcb5354cd52bde588fa014")
+for w in vggt_omega_1b_512 dmap_vggt_omega romaomega; do python -m dmap.matcher.weights fetch $w --dest ../dmap/weights; done
+deactivate
+
+D="--dmap .venv-dmap/bin/dmap --weights ../dmap/weights"
+$PY build_map.py drone $D      # data/out/cage（含稠密點雲）
+$PY build_map.py dog $D        # data/out_dog/dog
+```
+
+`build_map.py` 依序做：引擎抽關鍵影格 → DMap 用固定內參解位姿 → 引擎做 EDM 重三角化、MegaLoc 與稠密化。
+要放到新的資料夾時設定 `CAGE_DATA`；`data/` 裡已有完成的地圖時不會重建。
+地圖單位是任意的，而定位器的 `max_jump_u` 以地圖單位計；加 `--like <舊地圖的 COLMAP model>`
+可讓新地圖和舊地圖同樣大小。
+
+`localize.py` 在 `data/site_export/` 不存在時才匯出場域；重建地圖後要先把舊的 `data/site_export/` 和
+`wulai-sfm-localization/地圖檔/場域/cage_*` 移走。
 
 ## 做法與限制
 
-- 機器狗在甲板高度，直接用空拍地圖定位是 0%（4287 幀全部 LOST），所以先用狗自己的影片建圖定位，
-  再用兩邊都看得到的浮筒算出兩張地圖的相似變換。
+- 機器狗在甲板高度，和高空視角差太多，不能直接用空拍地圖定位：先用狗自己的影片建圖定位，
+  再用兩邊都看得到的浮筒算出兩張地圖的相似變換（浮筒重投影誤差中位數約 10 px）。
+  重建後若要重新點選浮筒，改 `align_dog.py` 裡的像素座標（目前對應這兩支影片）。
 - 空拍機是用建圖用的同一支影片定位，成功率不代表精度；機器狗位置沒有外部量測可比對。
+- **投餵機率未針對這個場域校正。** 模型的機率分布與面積換算來自另一組固定視角的訓練資料；這裡是移動中的空拍機與甲板視角：
+  空拍畫面同時看到多口箱網、狗畫面的「箱網」遮罩會包含船甲板，像素換算面積因此不準。曲線只適合看相對變化，不能當投餵量。
+- `splash/splash_detect.py` 預設從第 0 幀開始偵測（`--start-frame` 可略過前段）。
 - `calib/`：兩台相機內參；`go2_camera.json` 另含相機到機身的外參（Unitree URDF）。
 - 路徑可用環境變數覆蓋：`CAGE_DATA`、`CAGE_VIDEOS`、`CAGE_WULAI`、`CAGE_EDM`。

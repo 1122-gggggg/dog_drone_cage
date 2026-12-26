@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Build the data stream_viewer.py plays: cloud, camera poses on one clock, web-ready videos.
+"""Build the data stream_viewer.py plays: cloud, camera poses on one clock, web-ready videos, splash.
 
-Map: wulai-sfm-localization mapping (GlueMap + EDM, MVSFormer++ dense cloud) of P2560256.
-Camera poses: its `direct` localizer (localize.py); the dog is localized in a map of its own video
-and moved into the drone map with align_dog.py. The drone map is put in East/North/Up metres with
-the drone GPS track, Z = 0 on the water.
+Map: DMap camera poses + the engine's EDM points and MVSFormer++ dense cloud of P2560256
+(build_map.py). Camera poses: the engine's `direct` localizer (localize.py); the dog is localized in
+a map of its own video and moved into the drone map with align_dog.py. The drone map is put in
+East/North/Up metres with the drone GPS track, Z = 0 on the water. Splash: splash/splash_detect.py
+and splash/feeding_class.py results in <DATA>/splash/<camera>.
 
 Usage (engine python): build_viewer.py   (writes stream_viewer/)
 """
@@ -194,6 +195,18 @@ def camera_track(name: str, site_id: str, video: Path, scale, R, t) -> dict:
             "frames": summary["frames"], "duration": round(float(times[-1]), 2)}
 
 
+def splash_track(name: str, video: Path) -> dict:
+    """Per-frame feeding probability and splash outline, and feeding events, in the video's own time."""
+    times = frame_times(video)
+    rows = [json.loads(line) for line in (DATA / "splash" / name / "frames.jsonl").read_text().splitlines()]
+    rows = rows[:len(times)]
+    events = json.loads((DATA / "splash" / name / "summary.json").read_text())
+    at = lambda frames: [round(float(times[f]), 3) for f in frames if f < len(times)]
+    return {"t": np.round(times[:len(rows)], 3).tolist(), "prob": [r["prob"] for r in rows],
+            "poly": [r["poly"] for r in rows],
+            **{key: at(events[key]) for key in ("peaks", "not_feeding", "shock")}}
+
+
 def prepare() -> None:
     OUT.mkdir(exist_ok=True)
     (OUT / "ground.png").unlink(missing_ok=True)
@@ -227,6 +240,8 @@ def prepare() -> None:
         "map_to_enu": {"scale": scale, "rotation": R.tolist(), "translation": t.tolist()},
     }
     (OUT / "scene.json").write_text(json.dumps(scene) + "\n")
+    splash = {"drone": splash_track("drone", DRONE_VIDEO), "dog": splash_track("dog", DOG_VIDEO)}
+    (OUT / "splash.json").write_text(json.dumps(splash, separators=(",", ":")) + "\n")
 
 
 if __name__ == "__main__":
