@@ -74,9 +74,9 @@ $PY sync_videos.py                      # 由狗畫面裡的空拍機重算兩�
 python3.11 -m venv .venv-splash && .venv-splash/bin/pip install -r splash/requirements.txt
 SP=.venv-splash/bin/python
 
-# 兩支可以同時跑；空拍影片加去反光
+# 兩支可以同時跑，都加去反光
 $SP splash/splash_detect.py videos/P2560256.MP4 --filter-glare --out data/splash/drone &
-$SP splash/splash_detect.py videos/機器狗同時.mp4 --out data/splash/dog & wait
+$SP splash/splash_detect.py videos/機器狗同時.mp4 --filter-glare --out data/splash/dog & wait
 
 $SP splash/feeding_class.py data/splash/drone --fps 23.981 --start-time "2026-11-05 14:42:59"
 $SP splash/feeding_class.py data/splash/dog --fps 14.288 --start-time "2026-11-05 14:43:53"
@@ -132,8 +132,9 @@ $PY build_map.py dog $D        # data/out_dog/dog
 - 空拍機是用建圖用的同一支影片定位，成功率不代表精度；機器狗位置沒有外部量測可比對。
 - **投餵機率未針對這個場域校正。** 模型的機率分布與面積換算來自另一組固定視角的訓練資料；這裡是移動中的空拍機與甲板視角：
   空拍畫面同時看到多口箱網、狗畫面的「箱網」遮罩會包含船甲板，像素換算面積因此不準。曲線只適合看相對變化，不能當投餵量。
-- **去反光只用在空拍影片**（`--filter-glare`：把密集的近白色亮點及周圍 34 px 從水花遮罩扣掉；門檻針對 640×360 調的）。
-  仍可能留下零星反光，緊鄰亮點的真水花也可能被一起扣掉。
+- **去反光**（`--filter-glare`：把密集的近白色亮點及周圍 34 px 從水花遮罩扣掉）的門檻是針對空拍畫面、640×360 調的。
+  仍可能留下零星反光，緊鄰亮點的真水花也可能被一起扣掉。**機器狗畫面尤其明顯**：逆光下投餵水花本身就接近純白，
+  會被當成反光扣掉一大塊。水花模型另外會把甲板上人員的淺色長褲當成水花。
 - 白色箱網只分割空拍影片（機器狗貼近水面平視，和模型的訓練視角差太多）。偵測結果投到地圖上，和點雲裡的白色箱體
   相差中位數 0.26 m。
 - 地圖上的水花是把影片裡的輪廓從相機位姿投到水面（`build_viewer.py` 的 `WATER_Z`），不是實際量測。
