@@ -6,7 +6,8 @@ Map: DMap camera poses + the engine's EDM points and MVSFormer++ dense cloud of 
 a map of its own video and moved into the drone map with align_dog.py. The drone map is put in
 East/North/Up metres with the drone GPS track, Z = 0 on the water. Splash: splash/splash_detect.py
 and splash/feeding_class.py results in <DATA>/splash/<camera>. White cage boxes:
-cage_seg/segment.py results in <DATA>/boxes/<camera>.
+cage_seg/segment.py results in <DATA>/boxes/<camera>; the drone's give every physical box its place
+and number on the map, and each camera's detections are matched to those numbers.
 
 Usage (engine python): build_viewer.py   (writes stream_viewer/)
 """
@@ -17,7 +18,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pycolmap
+from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
 from scipy.spatial.transform import Rotation
 
 from paths import CALIB, DATA, DOG_MODEL, DOG_VIDEO, DRONE_MODEL, DRONE_VIDEO, ROOT
@@ -27,10 +31,10 @@ OUT = ROOT / "stream_viewer"
 # the splashes seen by the drone and by the dog agree best (and roughly one float below the tops).
 WATER_Z = -0.3
 SPLASH_RANGE_M = 25.0  # rays that graze the water farther out than this are too uncertain to place
-# Height each camera's white box outlines are cast to. Drone: 0, the middle of a box, where they
-# land closest to the white boxes of the dense cloud (median 0.26 m). Dog: fitted so they land on
-# the drone's boxes; it looks along the water, where 0.1 m of height moves a box about 0.7 m.
-BOX_Z = {"drone": 0.0, "dog": -0.08}
+# Middle height of a white box: drone detections cast to it land closest to the white boxes of the
+# dense cloud (median 0.26 m).
+BOX_Z = 0.0
+BOX_GATE_PX = 40  # of 640x360: how far a detection may be from where its map box projects
 LENS_FILES = {"drone": "drone_camera.json", "dog": "go2_camera.json"}
 DENSE_PLY = DATA / "out/cage/run/products/map/dense/dense.ply"
 # The drone file is stamped at the start (14:42:59). The dog video's start on that timeline is
@@ -237,14 +241,84 @@ def cast_outlines(name: str, times: np.ndarray, outlines: list, poses: list, hei
     return cast
 
 
-def box_track(name: str, video: Path, poses: list) -> dict:
-    """The white boxes one camera saw: per frame their outlines in the picture and on the water."""
+def box_detections(name: str, video: Path) -> tuple:
+    """Frame times of one video and the outlines of the white boxes detected in each frame."""
     times = frame_times(video)
     rows = [json.loads(line) for line in (DATA / "boxes" / name / "frames.jsonl").read_text().splitlines()]
     rows = rows[:len(times)]
-    outlines = [r["poly"] for r in rows]
-    return {"t": np.round(times[:len(rows)], 3).tolist(), "poly": outlines,
-            "ground": cast_outlines(name, times[:len(rows)], outlines, poses, BOX_Z[name])}
+    return times[:len(rows)], [r["poly"] for r in rows]
+
+
+def map_boxes(cast: list) -> list:
+    """The white boxes of the site, one per physical box, from where the drone's detections fall on
+    the map: centre and footprint, numbered from 1 north to south, then west to east."""
+    rings = [np.reshape(r, (-1, 2)) for frame in cast for r in frame]
+    centres = np.array([r.mean(0) for r in rings])
+    cells, cell_of, count = np.unique(np.round(centres / 0.4).astype(int), axis=0, return_inverse=True,
+                                      return_counts=True)
+    often = np.array([centres[cell_of == i].mean(0) for i in range(len(cells)) if count[i] > 40])
+    box_of = fcluster(linkage(often, "single"), 0.7, criterion="distance")
+    marks = np.array([often[box_of == k].mean(0) for k in np.unique(box_of)])
+    marks = marks[np.lexsort((marks[:, 0], -np.round(marks[:, 1])))]
+    boxes = []
+    for mark in marks:
+        members = np.flatnonzero(np.linalg.norm(centres - mark, axis=1) < 0.7)
+        members = members[::max(len(members) // 300, 1)]
+        # footprint: the ground that at least half of the sightings cover, on a 5 cm grid around the box
+        cover = np.zeros((80, 80), np.int32)
+        for i in members:
+            one = np.zeros((80, 80), np.uint8)
+            cv2.fillPoly(one, [np.round((rings[i] - mark) / 0.05 + 40).astype(np.int32)], 1)
+            cover += one
+        contours, _ = cv2.findContours((cover * 2 >= len(members)).astype(np.uint8), cv2.RETR_EXTERNAL,
+                                       cv2.CHAIN_APPROX_SIMPLE)
+        footprint = cv2.approxPolyDP(max(contours, key=cv2.contourArea), 1.0, True)[:, 0]
+        boxes.append({"centre": np.round(mark, 2).tolist(),
+                      "ring": np.round((footprint - 40) * 0.05 + mark, 2).ravel().tolist()})
+    return boxes
+
+
+def identify(name: str, times: np.ndarray, outlines: list, poses: list, boxes: list) -> list:
+    """Per frame and outline the number of the map box it shows, 0 if none. The map boxes are
+    projected into the camera's picture; with two or more matched, the camera is turned to fit
+    them and the frame matched again, which takes up the error of its pose."""
+    lens = json.loads((CALIB / LENS_FILES[name]).read_text())
+    K, distortion = np.array(lens["raw_lens"]["K"]), np.array(lens["raw_lens"]["distortion"])
+    scale = lens["image_width"] / 640
+    points = np.array([[*box["centre"], BOX_Z] for box in boxes])
+    pose = np.array([row[:8] for row in poses])
+    unit = lambda v: v / np.linalg.norm(v, axis=1, keepdims=True)
+    numbers = []
+    for t, frame in zip(times, outlines):
+        found = [0] * len(frame)
+        numbers.append(found)
+        i = min(int(np.searchsorted(pose[:, 0], t)), len(pose) - 1)
+        if i and t - pose[i - 1, 0] < pose[i, 0] - t:
+            i -= 1
+        if not frame or abs(pose[i, 0] - t) > 0.5:
+            continue
+        cam = Rotation.from_quat(pose[i, 4:8]).apply(points - pose[i, 1:4])
+        ahead = np.flatnonzero((cam[:, 2] > 0.5) & (np.abs(cam[:, 0]) < 1.2 * cam[:, 2])
+                               & (np.abs(cam[:, 1]) < cam[:, 2]))
+        if not len(ahead):
+            continue
+        extents = np.array([[np.min(np.reshape(o, (-1, 2)), 0), np.max(np.reshape(o, (-1, 2)), 0)] for o in frame])
+        seen = extents.mean(1)
+        gate = np.maximum(BOX_GATE_PX, 0.5 * np.linalg.norm(extents[:, 1] - extents[:, 0], axis=1))
+        turn = Rotation.identity()
+        for share in (1.0, 0.6):
+            projected = cv2.projectPoints(turn.apply(cam[ahead]), np.zeros(3), np.zeros(3), K, distortion)[0][:, 0]
+            apart = cdist(seen, projected / scale)
+            a, b = linear_sum_assignment(np.where(apart < share * gate[:, None], apart, 1e6))
+            close = apart[a, b] < share * gate[a]
+            a, b = a[close], b[close]
+            if len(a) < 2 or share < 1:
+                break
+            flat = cv2.undistortPoints((seen[a] * scale).reshape(-1, 1, 2), K, distortion)[:, 0]
+            turn, _ = Rotation.align_vectors(unit(np.column_stack([flat, np.ones(len(a))])), unit(cam[ahead][b]))
+        for outline, box in zip(a, b):
+            found[outline] = int(ahead[box]) + 1
+    return numbers
 
 
 def splash_track(name: str, video: Path, poses: list) -> dict:
@@ -300,8 +374,12 @@ def prepare() -> None:
     }
     videos = (("drone", DRONE_VIDEO), ("dog", DOG_VIDEO))
     splash = {name: splash_track(name, video, scene["cameras"][name]["poses"]) for name, video in videos}
-    boxes = {name: box_track(name, video, scene["cameras"][name]["poses"]) for name, video in videos}
-    scene["water_z"], scene["box_z"] = WATER_Z, BOX_Z["drone"]
+    seen = {name: box_detections(name, video) for name, video in videos}
+    boxes = {"map": map_boxes(cast_outlines("drone", *seen["drone"], scene["cameras"]["drone"]["poses"], BOX_Z))}
+    for name, (times, outlines) in seen.items():
+        boxes[name] = {"t": np.round(times, 3).tolist(), "poly": outlines,
+                       "id": identify(name, times, outlines, scene["cameras"][name]["poses"], boxes["map"])}
+    scene["water_z"], scene["box_z"] = WATER_Z, BOX_Z
     (OUT / "scene.json").write_text(json.dumps(scene) + "\n")
     (OUT / "splash.json").write_text(json.dumps(splash, separators=(",", ":")) + "\n")
     (OUT / "boxes.json").write_text(json.dumps(boxes, separators=(",", ":")) + "\n")

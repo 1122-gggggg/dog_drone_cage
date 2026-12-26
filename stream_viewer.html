@@ -55,7 +55,7 @@
         <div>點雲：空拍稠密建圖（DMap，11/05）</div>
         <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
         <div>水花：<span class="swatch" style="background:#ff2828"></span>空拍機看到（紅）　<span class="swatch" style="background:#aa46ff"></span>機器狗看到（紫）</div>
-        <div><span class="swatch" style="background:#ffe14d"></span>兩台相機此刻看到的白色箱網</div>
+        <div>白色箱網（固定編號）：<span class="swatch" style="background:#ffe14d"></span>空拍看到　<span class="swatch" style="background:#22e0ff"></span>狗看到　<span class="swatch" style="background:#3cff6a"></span>兩台都看到</div>
         <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
       </div>
       <div id="error"></div>
@@ -505,14 +505,42 @@ function drawVideoOverlays(name) {
   }
   const box = videoOutlines(name, 'Boxes', boxes[name], $('showBoxes').checked);
   if (box) {
-    box.context.strokeStyle = BOX_COLOUR; box.context.lineWidth = 2;
-    box.context.stroke();
+    const g = box.context;
+    g.strokeStyle = BOX_COLOUR; g.lineWidth = 2;
+    g.stroke();
+    g.font = 'bold 15px sans-serif'; g.textAlign = 'center'; g.fillStyle = BOX_COLOUR;
+    g.lineWidth = 3; g.strokeStyle = '#000';
+    boxes[name].poly[box.i].forEach((ring, k) => {
+      const number = boxes[name].id[box.i][k];
+      if (!number) return;
+      const xs = ring.filter((_, n) => n % 2 === 0), ys = ring.filter((_, n) => n % 2 === 1);
+      const x = (Math.min(...xs) + Math.max(...xs)) / 2, y = Math.max(Math.min(...ys) - 4, 13);
+      g.strokeText(`#${number}`, x, y);
+      g.fillText(`#${number}`, x, y);
+    });
   }
 }
 
+// the map box numbers a camera sees now
+function boxNumbers(name) {
+  if (!inVideo(name)) return new Set();
+  const track = boxes[name];
+  return new Set(track.id[frameAt(track, videos[name].currentTime)].filter((n) => n > 0));
+}
+
 const BOX_COLOUR = '#ffe14d';
+// a map box seen by the drone, by the dog, or by both
+const SEEN_COLOUR = { drone: BOX_COLOUR, dog: '#22e0ff', both: '#3cff6a' };
 const SPLASH_RGB = { drone: '255, 40, 40', dog: '170, 70, 255' };
 const splashColour = (name, alpha) => `rgba(${SPLASH_RGB[name]}, ${alpha})`;
+
+// canvas position of an east/north/up point in the map view, null behind the viewer
+function mapPoint(x, y, z, m, width, height) {
+  const w = m[3]*x + m[7]*y + m[11]*z + m[15];
+  if (w < 0.3) return null;
+  return [((m[0]*x + m[4]*y + m[8]*z + m[12]) / w + 1) / 2 * width,
+          (1 - (m[1]*x + m[5]*y + m[9]*z + m[13]) / w) / 2 * height];
+}
 
 // path of east/north rings lying at height z, as seen in the map view
 function mapRings(g, rings, z, m, width, height) {
@@ -520,10 +548,9 @@ function mapRings(g, rings, z, m, width, height) {
   for (const ring of rings) {
     const points = [];
     for (let k = 0; k < ring.length; k += 2) {
-      const x = ring[k], y = ring[k + 1], w = m[3]*x + m[7]*y + m[11]*z + m[15];
-      if (w < 0.3) break;  // behind the viewer: leave this outline out
-      points.push([((m[0]*x + m[4]*y + m[8]*z + m[12]) / w + 1) / 2 * width,
-                   (1 - (m[1]*x + m[5]*y + m[9]*z + m[13]) / w) / 2 * height]);
+      const point = mapPoint(ring[k], ring[k + 1], z, m, width, height);
+      if (!point) break;  // behind the viewer: leave this outline out
+      points.push(point);
     }
     if (points.length * 2 < ring.length) continue;
     g.moveTo(...points[0]);
@@ -532,7 +559,29 @@ function mapRings(g, rings, z, m, width, height) {
   }
 }
 
-// the splashes and white boxes in each camera's frame on screen, where they lie on the water
+// every white box of the map with its number, lit by which cameras see it in the frame on screen
+function drawMapBoxes(g, viewProj, width, height) {
+  const drone = boxNumbers('drone'), dog = boxNumbers('dog');
+  g.font = 'bold 13px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  boxes.map.forEach((box, k) => {
+    const number = k + 1;
+    const by = drone.has(number) ? (dog.has(number) ? 'both' : 'drone') : (dog.has(number) ? 'dog' : null);
+    mapRings(g, [box.ring], scene.box_z, viewProj, width, height);
+    if (by) {
+      g.fillStyle = SEEN_COLOUR[by] + '66'; g.fill();
+      g.strokeStyle = SEEN_COLOUR[by]; g.lineWidth = by === 'both' ? 4 : 2; g.stroke();
+    } else {
+      g.strokeStyle = 'rgba(255, 255, 255, 0.45)'; g.lineWidth = 1; g.stroke();
+    }
+    const at = mapPoint(...box.centre, scene.box_z, viewProj, width, height);
+    if (!at) return;
+    g.lineWidth = 3; g.strokeStyle = '#000'; g.strokeText(`#${number}`, ...at);
+    g.fillStyle = by ? SEEN_COLOUR[by] : 'rgba(255, 255, 255, 0.6)'; g.fillText(`#${number}`, ...at);
+  });
+  g.lineWidth = 2;
+}
+
+// the splashes in each camera's frame on screen, where they lie on the water, and the white boxes
 function drawMapOverlays(viewProj, width, height) {
   const overlay = $('mapSplash');
   if (overlay.width !== width || overlay.height !== height) { overlay.width = width; overlay.height = height; }
@@ -547,13 +596,8 @@ function drawMapOverlays(viewProj, width, height) {
       g.fillStyle = splashColour(name, 0.65); g.fill('evenodd');
       g.strokeStyle = splashColour(name, 1); g.stroke();
     }
-    if ($('showBoxes').checked) {
-      const track = boxes[name];
-      mapRings(g, track.ground[frameAt(track, videos[name].currentTime)], scene.box_z, viewProj, width, height);
-      g.fillStyle = 'rgba(255, 225, 77, 0.35)'; g.fill();
-      g.strokeStyle = BOX_COLOUR; g.stroke();
-    }
   }
+  if ($('showBoxes').checked) drawMapBoxes(g, viewProj, width, height);
 }
 
 // whether an event list (frame times) has an entry at this frame
@@ -612,7 +656,8 @@ function drawAnalysis(name) {
     $(name + 'Bar' + k).style.width = i < 0 ? '0' : `${track.parts[i][k] * 100}%`;
   }
   $(name + 'Count').textContent = i < 0 ? '未錄影'
-    : `畫面中水花 ${track.count[i]} 塊　白色箱網 ${boxes[name].poly[frameAt(boxes[name], t)].length} 個`;
+    : `畫面中水花 ${track.count[i]} 塊　白色箱網 ${boxes[name].poly[frameAt(boxes[name], t)].length} 個`
+      + ` ${[...boxNumbers(name)].sort((a, b) => a - b).map((n) => '#' + n).join(' ')}`;
   drawHistory(name, Math.min(t, scene.cameras[name].duration));
 }
 

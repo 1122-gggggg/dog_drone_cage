@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Splash detection and feeding probability on one video (RF-DETR segmentation of net cage and splash).
 
-Usage (splash environment, see splash/requirements.txt): splash_detect.py VIDEO --out DIR [--filter-glare]
+Usage (splash environment, see splash/requirements.txt):
+splash_detect.py VIDEO --out DIR [--filter-glare] [--region REGION.npz]
 Writes <DIR>/flow_info.csv (raw splash features), flow_prob.csv (their probabilities),
 overlay.mp4 (640x360 preview) and frames.jsonl (per frame: feeding probability and splash
 outline in 640x360 pixels, for the viewer).
@@ -41,6 +42,13 @@ def filter_glare(frame_bgr, splash_mask):
     # The model includes the water between highlights in the same splash region.
     distance = cv2.distanceTransform((~dense).astype(np.uint8), cv2.DIST_L2, 5)
     return splash_mask & (distance > 34)
+
+
+def load_region(path: Path) -> np.ndarray:
+    """(frames, h, w) masks of where splash may be (splash_region.py)."""
+    data = np.load(path)
+    w, h = data["size"]
+    return np.unpackbits(data["bits"], axis=1)[:, :w * h].reshape(-1, h, w)
 
 
 def splash_density_from_mask(splash_mask, gray, attention_f):
@@ -95,6 +103,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, default=MODEL / "checkpoint_best_total.pth")
     parser.add_argument("--start-frame", type=int, default=0, help="ignore splashes before this frame")
     parser.add_argument("--filter-glare", action="store_true", help="suppress dense sun glints")
+    parser.add_argument("--region", type=Path, help="keep splash only inside these per-frame masks (splash_region.py)")
     # pool information
     parser.add_argument("--box-size", type=float, default=7 * 7, help="net cage area, m^2")
     parser.add_argument("--fish-num", type=float, default=2500)
@@ -113,6 +122,7 @@ def main() -> None:
     bin_edges_tables = data_loaded["bin_edges"]
     cdf_tables = data_loaded["cdf_tables"]
 
+    region = load_region(args.region) if args.region else None
     cap = cv2.VideoCapture(str(args.video))
     fps = cap.get(cv2.CAP_PROP_FPS)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -141,6 +151,8 @@ def main() -> None:
         splash_mask = np.zeros((h, w), dtype=bool)
         if np.any(idx_1) and frame_count >= args.start_frame:
             splash_mask = np.any(result.mask[idx_1], axis=0)
+        if region is not None:
+            splash_mask = splash_mask & cv2.resize(region[frame_count], SIZE, interpolation=cv2.INTER_NEAREST).astype(bool)
         if args.filter_glare:
             raw_pixels = int(splash_mask.sum())
             if raw_pixels:
