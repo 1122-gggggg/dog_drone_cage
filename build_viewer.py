@@ -4,15 +4,17 @@
 Map: DMap camera poses + the engine's EDM points and MVSFormer++ dense cloud of P2560256
 (build_map.py). Camera poses: the engine's `direct` localizer (localize.py); the dog is localized in
 a map of its own video and moved into the drone map with align_dog.py. The drone map is put in
-East/North/Up metres with the drone GPS track, Z = 0 on the water. Splash: splash/splash_detect.py
-and splash/feeding_class.py results in <DATA>/splash/<camera>. White cage boxes:
+East/North/Up metres with the drone GPS track, Z = 0 on the water. White cage boxes:
 cage_seg/segment.py results in <DATA>/boxes/<camera>; the drone's give every physical box its place
-and number on the map, and each camera's detections are matched to those numbers.
+and number on the map, and each camera's detections are matched to those numbers. Splash:
+splash/splash_detect.py results in <DATA>/splash/<camera>, analysed (pens.py) in the two net pens
+nearest the dog only.
 
 Usage (engine python): build_viewer.py   (writes stream_viewer/)
 """
 import json
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import cv2
@@ -24,6 +26,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 from scipy.spatial.transform import Rotation
 
+import pens
 from paths import CALIB, DATA, DOG_MODEL, DOG_VIDEO, DRONE_MODEL, DRONE_VIDEO, ROOT
 
 OUT = ROOT / "stream_viewer"
@@ -273,25 +276,27 @@ def map_boxes(cast: list) -> list:
         contours, _ = cv2.findContours((cover * 2 >= len(members)).astype(np.uint8), cv2.RETR_EXTERNAL,
                                        cv2.CHAIN_APPROX_SIMPLE)
         footprint = cv2.approxPolyDP(max(contours, key=cv2.contourArea), 1.0, True)[:, 0]
-        boxes.append({"centre": np.round(mark, 2).tolist(),
+        boxes.append({"number": len(boxes) + 1, "centre": np.round(mark, 2).tolist(),
                       "ring": np.round((footprint - 40) * 0.05 + mark, 2).ravel().tolist()})
     return boxes
 
 
-def identify(name: str, times: np.ndarray, outlines: list, poses: list, boxes: list) -> list:
-    """Per frame and outline the number of the map box it shows, 0 if none. The map boxes are
-    projected into the camera's picture; with two or more matched, the camera is turned to fit
-    them and the frame matched again, which takes up the error of its pose."""
+def identify(name: str, times: np.ndarray, outlines: list, poses: list, boxes: list) -> tuple:
+    """Per frame and outline the number of the map box it shows, 0 if none; and per frame the turn
+    of the camera that the matched boxes ask for, or None. The map boxes are projected into the
+    camera's picture; with two or more matched, the camera is turned to fit them and the frame
+    matched again, which takes up the error of its pose."""
     lens = json.loads((CALIB / LENS_FILES[name]).read_text())
     K, distortion = np.array(lens["raw_lens"]["K"]), np.array(lens["raw_lens"]["distortion"])
     scale = lens["image_width"] / 640
     points = np.array([[*box["centre"], BOX_Z] for box in boxes])
     pose = np.array([row[:8] for row in poses])
     unit = lambda v: v / np.linalg.norm(v, axis=1, keepdims=True)
-    numbers = []
+    numbers, turns = [], []
     for t, frame in zip(times, outlines):
         found = [0] * len(frame)
         numbers.append(found)
+        turns.append(None)
         i = min(int(np.searchsorted(pose[:, 0], t)), len(pose) - 1)
         if i and t - pose[i - 1, 0] < pose[i, 0] - t:
             i -= 1
@@ -316,28 +321,10 @@ def identify(name: str, times: np.ndarray, outlines: list, poses: list, boxes: l
                 break
             flat = cv2.undistortPoints((seen[a] * scale).reshape(-1, 1, 2), K, distortion)[:, 0]
             turn, _ = Rotation.align_vectors(unit(np.column_stack([flat, np.ones(len(a))])), unit(cam[ahead][b]))
+            turns[-1] = turn
         for outline, box in zip(a, b):
             found[outline] = int(ahead[box]) + 1
-    return numbers
-
-
-def splash_track(name: str, video: Path, poses: list) -> dict:
-    """What one camera saw: per frame the feeding probability and its parts, the splash outline in
-    the picture and on the water; and the feeding events. Times are the video's own."""
-    times = frame_times(video)
-    folder = DATA / "splash" / name
-    rows = [json.loads(line) for line in (folder / "frames.jsonl").read_text().splitlines()]
-    rows = rows[:len(times)]
-    times = times[:len(rows)]
-    parts = np.loadtxt(folder / "flow_prob.csv", delimiter=",", skiprows=1)[:len(rows), :3]
-    count = np.loadtxt(folder / "flow_info.csv", delimiter=",", skiprows=1)[:len(rows), 4]
-    events = json.loads((folder / "summary.json").read_text())
-    at = lambda frames: [round(float(times[f]), 3) for f in frames if f < len(times)]
-    outlines = [r["poly"] for r in rows]
-    return {"t": np.round(times, 3).tolist(), "prob": [r["prob"] for r in rows],
-            "parts": np.round(parts, 3).tolist(), "count": count.astype(int).tolist(),
-            "poly": outlines, "ground": cast_outlines(name, times, outlines, poses, WATER_Z),
-            **{key: at(events[key]) for key in ("peaks", "not_feeding", "shock")}}
+    return numbers, turns
 
 
 def prepare() -> None:
@@ -373,16 +360,31 @@ def prepare() -> None:
         "map_to_enu": {"scale": scale, "rotation": R.tolist(), "translation": t.tolist()},
     }
     videos = (("drone", DRONE_VIDEO), ("dog", DOG_VIDEO))
-    splash = {name: splash_track(name, video, scene["cameras"][name]["poses"]) for name, video in videos}
     seen = {name: box_detections(name, video) for name, video in videos}
-    boxes = {"map": map_boxes(cast_outlines("drone", *seen["drone"], scene["cameras"]["drone"]["poses"], BOX_Z))}
-    for name, (times, outlines) in seen.items():
-        boxes[name] = {"t": np.round(times, 3).tolist(), "poly": outlines,
-                       "id": identify(name, times, outlines, scene["cameras"][name]["poses"], boxes["map"])}
+    found = map_boxes(cast_outlines("drone", *seen["drone"], scene["cameras"]["drone"]["poses"], BOX_Z))
+    nearest = pens.nearest_pens(found, scene["cameras"]["dog"]["poses"])
+    wanted = {number for pen in nearest for number in pen["boxes"]}
+    boxes = {"map": [box for box in found if box["number"] in wanted]}
+    splash = {"pens": [{"boxes": pen["boxes"], "ring": pen["ring"]} for pen in nearest]}
+    for name, video in videos:
+        times, outlines = seen[name]
+        poses = scene["cameras"][name]["poses"]
+        numbers, turns = identify(name, times, outlines, poses, found)
+        kept = [[i for i, number in enumerate(frame) if number in wanted] for frame in numbers]
+        boxes[name] = {"t": np.round(times, 3).tolist(),
+                       "poly": [[frame[i] for i in keep] for frame, keep in zip(outlines, kept)],
+                       "id": [[frame[i] for i in keep] for frame, keep in zip(numbers, kept)]}
+        start = datetime.strptime(f"2026-11-05 {DRONE_CLOCK}", "%Y-%m-%d %H:%M:%S") \
+            + timedelta(seconds=scene["cameras"][name]["start"])
+        lens = json.loads((CALIB / LENS_FILES[name]).read_text())
+        track = pens.analyse(name, video, times, poses, turns, nearest, lens, WATER_Z, start)
+        track["ground"] = cast_outlines(name, np.array(track["t"]), track["poly"], poses, WATER_Z)
+        splash[name] = track
     scene["water_z"], scene["box_z"] = WATER_Z, BOX_Z
     (OUT / "scene.json").write_text(json.dumps(scene) + "\n")
-    (OUT / "splash.json").write_text(json.dumps(splash, separators=(",", ":")) + "\n")
+    (OUT / "pens.json").write_text(json.dumps(splash, separators=(",", ":")) + "\n")
     (OUT / "boxes.json").write_text(json.dumps(boxes, separators=(",", ":")) + "\n")
+    (OUT / "splash.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -20,16 +20,12 @@
     figure { margin: 0; }
     .view { display: flex; flex-wrap: wrap; gap: 8px; }
     .analysis { flex: 1 1 210px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; padding: 8px 10px; background: #0f1620; border-radius: 6px; font-size: 12px; }
-    .prob { display: flex; align-items: baseline; gap: 8px; }
-    .prob b { font: 600 26px/1 ui-monospace, monospace; }
-    .state { color: #ff9b7a; }
-    .part { display: grid; grid-template-columns: 6em 1fr 3em; align-items: center; gap: 6px; }
-    .part i { height: 6px; background: #1b2837; border-radius: 3px; overflow: hidden; }
-    .part u { display: block; height: 100%; width: 0; }
-    /* one colour per camera for its splashes, bars and curve */
-    #droneBar0, #droneBar1, #droneBar2 { background: #ff2828; }
-    #dogBar0, #dogBar1, #dogBar2 { background: #aa46ff; }
-    .part span:last-child { text-align: right; font-family: ui-monospace, monospace; }
+    /* one colour per camera for its splashes, one per pen for its outline, scores and curve */
+    .pens { border-collapse: collapse; width: 100%; }
+    .pens th, .pens td { padding: 2px 4px; text-align: right; font-weight: normal; }
+    .pens th:first-child { text-align: left; color: #8fa4b9; }
+    .pens td { font-family: ui-monospace, monospace; }
+    .pens tr.big td { font-size: 22px; font-weight: 600; }
     .history { display: block; width: 100%; height: 64px; cursor: pointer; }
     figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding-bottom: 3px; }
     .screen { position: relative; flex: 3 1 340px; align-self: flex-start; }
@@ -54,6 +50,7 @@
         <div><span class="swatch" style="background:#ff2020"></span>機器狗（灰色 Go2，紅箭頭為朝向，紅線為最近 8 秒路徑）</div>
         <div>點雲：空拍稠密建圖（DMap，11/05）</div>
         <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
+        <div>只分析最靠近機器狗的兩口箱網：<span class="swatch" style="background:#ff9f43"></span><span id="pen0"></span>　<span class="swatch" style="background:#4d8dff"></span><span id="pen1"></span></div>
         <div>水花：<span class="swatch" style="background:#ff2828"></span>空拍機看到（紅）　<span class="swatch" style="background:#aa46ff"></span>機器狗看到（紫）</div>
         <div>白色箱網（固定編號）：<span class="swatch" style="background:#ffe14d"></span>空拍看到　<span class="swatch" style="background:#22e0ff"></span>狗看到　<span class="swatch" style="background:#3cff6a"></span>兩台都看到</div>
         <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
@@ -73,10 +70,7 @@
             <div class="blank" id="droneBlank"></div>
           </div>
           <div class="analysis">
-            <div class="prob">投餵機率 <b id="droneProb">—</b><span class="state" id="droneState"></span></div>
-            <div class="part"><span>強度 ×0.5</span><i><u id="droneBar0"></u></i><span id="dronePart0">—</span></div>
-            <div class="part"><span>密度 ×0.3</span><i><u id="droneBar1"></u></i><span id="dronePart1">—</span></div>
-            <div class="part"><span>塊數 ×0.2</span><i><u id="droneBar2"></u></i><span id="dronePart2">—</span></div>
+            <table class="pens" id="dronePens"></table>
             <div id="droneCount">—</div>
             <canvas class="history" id="droneHistory"></canvas>
           </div>
@@ -93,17 +87,14 @@
             <div class="blank" id="dogBlank"></div>
           </div>
           <div class="analysis">
-            <div class="prob">投餵機率 <b id="dogProb">—</b><span class="state" id="dogState"></span></div>
-            <div class="part"><span>強度 ×0.5</span><i><u id="dogBar0"></u></i><span id="dogPart0">—</span></div>
-            <div class="part"><span>密度 ×0.3</span><i><u id="dogBar1"></u></i><span id="dogPart1">—</span></div>
-            <div class="part"><span>塊數 ×0.2</span><i><u id="dogBar2"></u></i><span id="dogPart2">—</span></div>
+            <table class="pens" id="dogPens"></table>
             <div id="dogCount">—</div>
             <canvas class="history" id="dogHistory"></canvas>
           </div>
         </div>
         <div class="pose" id="dogPose">—</div>
       </figure>
-      <div class="pose">曲線為該相機到目前為止看到的投餵機率（▲ 投餵高峰，灰條停止投餵，紅條受驚），點曲線可跳到該時刻。</div>
+      <div class="pose">曲線為該相機到目前為止看到的兩口投餵機率（顏色同表頭；▲ 投餵高峰，灰條停止投餵，紅條受驚），中斷處是該口不在畫面內。點曲線可跳到該時刻。</div>
       <div class="pose">兩支影片用機器狗畫面中拍到的空拍機對時（機器狗於空拍開始後 54.3 秒開錄）。可用「機器狗偏移」再微調。</div>
     </aside>
   </main>
@@ -133,6 +124,7 @@ const gl = canvas.getContext('webgl2', { antialias: true });
 const colours = { drone: [1, 0.12, 0.12, 1], dog: [1, 0.12, 0.12, 1] };
 const DRONE_PIXEL_M = 0.033;  // largest metres per glyph pixel: farther out the drone symbol shrinks with the map
 let scene, splash, boxes, renderer, view, clock = 0, playing = false, last = null;
+const PEN_COLOUR = ['#ff9f43', '#4d8dff'];
 
 function fail(message) {
   $('status').textContent = '錯誤';
@@ -477,42 +469,51 @@ function frameAt(track, t) {
   return lo;
 }
 
-// outlines over the video frame on screen; redrawn only when the frame or the checkbox changes
+// a video canvas, cleared, when what it has to show changed (frame or checkbox); null otherwise
 const drawnOutlines = {};
-function videoOutlines(name, kind, track, shown) {
-  const i = inVideo(name) && shown ? frameAt(track, videos[name].currentTime) : -1;
-  const id = name + kind;  // the canvas
-  if (drawnOutlines[id] === i) return null;
-  drawnOutlines[id] = i;
+function videoLayer(name, kind, track, shown) {
+  const i = inVideo(name) ? frameAt(track, videos[name].currentTime) : -1;
+  const id = name + kind, state = `${i} ${shown}`;  // id: the canvas
+  if (drawnOutlines[id] === state) return null;
+  drawnOutlines[id] = state;
   const context = $(id).getContext('2d');
   context.clearRect(0, 0, 640, 360);
-  if (i < 0 || !track.poly[i].length) return null;
-  context.beginPath();
-  for (const ring of track.poly[i]) {
-    context.moveTo(ring[0], ring[1]);
-    for (let k = 2; k < ring.length; k += 2) context.lineTo(ring[k], ring[k + 1]);
-    context.closePath();
-  }
-  return { context, i };
+  return i < 0 ? null : { context, i, shown };
 }
 
-// splash in the camera's colour; white boxes outlined
-function drawVideoOverlays(name) {
-  const water = videoOutlines(name, 'Splash', splash[name], $('showSplash').checked);
-  if (water) {
-    water.context.fillStyle = splashColour(name, 0.55);
-    water.context.fill('evenodd');
+function tracePath(g, rings) {
+  g.beginPath();
+  for (const ring of rings) {
+    g.moveTo(ring[0], ring[1]);
+    for (let k = 2; k < ring.length; k += 2) g.lineTo(ring[k], ring[k + 1]);
+    g.closePath();
   }
-  const box = videoOutlines(name, 'Boxes', boxes[name], $('showBoxes').checked);
-  if (box) {
+}
+
+// the two pens' water with the splash inside it in the camera's colour; white boxes outlined
+function drawVideoOverlays(name) {
+  const water = videoLayer(name, 'Splash', splash[name], $('showSplash').checked);
+  if (water) {
+    const g = water.context;
+    if (water.shown) {
+      tracePath(g, splash[name].poly[water.i]);
+      g.fillStyle = splashColour(name, 0.55); g.fill('evenodd');
+    }
+    splash[name].pens.forEach((pen, k) => {
+      tracePath(g, pen.area[water.i]);
+      g.strokeStyle = PEN_COLOUR[k]; g.lineWidth = 2; g.stroke();
+    });
+  }
+  const box = videoLayer(name, 'Boxes', boxes[name], $('showBoxes').checked);
+  if (box && box.shown) {
     const g = box.context;
+    tracePath(g, boxes[name].poly[box.i]);
     g.strokeStyle = BOX_COLOUR; g.lineWidth = 2;
     g.stroke();
     g.font = 'bold 15px sans-serif'; g.textAlign = 'center'; g.fillStyle = BOX_COLOUR;
     g.lineWidth = 3; g.strokeStyle = '#000';
     boxes[name].poly[box.i].forEach((ring, k) => {
       const number = boxes[name].id[box.i][k];
-      if (!number) return;
       const xs = ring.filter((_, n) => n % 2 === 0), ys = ring.filter((_, n) => n % 2 === 1);
       const x = (Math.min(...xs) + Math.max(...xs)) / 2, y = Math.max(Math.min(...ys) - 4, 13);
       g.strokeText(`#${number}`, x, y);
@@ -563,8 +564,8 @@ function mapRings(g, rings, z, m, width, height) {
 function drawMapBoxes(g, viewProj, width, height) {
   const drone = boxNumbers('drone'), dog = boxNumbers('dog');
   g.font = 'bold 13px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  boxes.map.forEach((box, k) => {
-    const number = k + 1;
+  boxes.map.forEach((box) => {
+    const number = box.number;
     const by = drone.has(number) ? (dog.has(number) ? 'both' : 'drone') : (dog.has(number) ? 'dog' : null);
     mapRings(g, [box.ring], scene.box_z, viewProj, width, height);
     if (by) {
@@ -588,6 +589,10 @@ function drawMapOverlays(viewProj, width, height) {
   const g = overlay.getContext('2d');
   g.clearRect(0, 0, width, height);
   g.lineWidth = 2;
+  splash.pens.forEach((pen, k) => {
+    mapRings(g, [pen.ring], scene.water_z, viewProj, width, height);
+    g.strokeStyle = PEN_COLOUR[k]; g.stroke();
+  });
   for (const name of ['drone', 'dog']) {
     if (!inVideo(name)) continue;
     if ($('showSplash').checked) {
@@ -603,61 +608,76 @@ function drawMapOverlays(viewProj, width, height) {
 // whether an event list (frame times) has an entry at this frame
 const happens = (times, t) => times.length > 0 && times.some((v) => Math.abs(v - t) < 0.02);
 
-// what this camera has seen up to now: probability curve, feeding peaks, pauses and shocks
+// what this camera has seen of each pen up to now: probability curve, feeding peaks, pauses and shocks
 const curves = {};
 function drawHistory(name, t) {
   const track = splash[name], canvas = $(name + 'History'), duration = scene.cameras[name].duration;
   const width = canvas.clientWidth, height = canvas.clientHeight;
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; curves[name] = null; }
   if (!width) return;
-  const x = (v) => v / duration * width, y = (p) => height - 6 - p * (height - 14);
-  if (!curves[name]) {  // mean probability of each pixel column, kept until the panel is resized
+  const x = (v) => v / duration * width, y = (p) => height - 10 - p * (height - 18);
+  // mean probability of each pixel column (null where the pen is out of view), kept until the panel is resized
+  curves[name] ||= track.pens.map((pen) => {
     const sums = new Float32Array(width), counts = new Uint16Array(width);
     track.t.forEach((v, i) => {
+      if (pen.prob[i] === null) return;
       const column = Math.min(Math.floor(x(v)), width - 1);
-      sums[column] += track.prob[i]; counts[column]++;
+      sums[column] += pen.prob[i]; counts[column]++;
     });
-    curves[name] = Array.from(sums, (sum, c) => counts[c] ? sum / counts[c] : null);
-  }
+    return Array.from(sums, (sum, c) => counts[c] ? sum / counts[c] : null);
+  });
   const g = canvas.getContext('2d');
   g.clearRect(0, 0, width, height);
   g.fillStyle = '#263241'; g.fillRect(0, y(0.5), width, 1);
   if (t < 0) return;
-  g.strokeStyle = splashColour(name, 1); g.lineWidth = 1.2; g.beginPath();
-  let pen = false;
-  for (let c = 0; c <= Math.min(x(t), width - 1); c++) {
-    const p = curves[name][c];
-    if (p === null) { pen = false; continue; }
-    if (pen) g.lineTo(c, y(p)); else g.moveTo(c, y(p));
-    pen = true;
-  }
-  g.stroke();
-  g.fillStyle = g.strokeStyle;
-  for (const v of track.peaks) {
-    if (v > t) continue;
-    const px = x(v), py = y(track.prob[frameAt(track, v)]) - 3;
-    g.beginPath(); g.moveTo(px, py); g.lineTo(px - 4, py - 6); g.lineTo(px + 4, py - 6); g.fill();
-  }
-  for (const [events, colour] of [[track.not_feeding, '#8899aa'], [track.shock, '#ff4040']]) {
-    g.fillStyle = colour;
-    for (const v of events) if (v <= t) g.fillRect(x(v), height - 4, 1, 4);
-  }
+  track.pens.forEach((pen, k) => {
+    g.strokeStyle = g.fillStyle = PEN_COLOUR[k]; g.lineWidth = 1.2; g.beginPath();
+    let drawing = false;
+    for (let c = 0; c <= Math.min(x(t), width - 1); c++) {
+      const p = curves[name][k][c];
+      if (p === null) { drawing = false; continue; }
+      if (drawing) g.lineTo(c, y(p)); else g.moveTo(c, y(p));
+      drawing = true;
+    }
+    g.stroke();
+    for (const v of pen.peaks) {
+      if (v > t) continue;
+      const px = x(v), py = y(pen.prob[frameAt(track, v)]) - 3;
+      g.beginPath(); g.moveTo(px, py); g.lineTo(px - 4, py - 6); g.lineTo(px + 4, py - 6); g.fill();
+    }
+    for (const [events, colour] of [[pen.not_feeding, '#8899aa'], [pen.shock, '#ff4040']]) {
+      g.fillStyle = colour;
+      for (const v of events) if (v <= t) g.fillRect(x(v), height - 8 + 4 * k, 1, 4);
+    }
+  });
   g.fillStyle = '#e6edf3'; g.fillRect(x(t), 0, 1, height);
 }
 
-// feeding probability and its three parts for the frame this camera is showing
+const PEN_ROWS = ['投餵機率', '強度 ×0.5', '密度 ×0.3', '塊數 ×0.2', '水花塊數', '狀態'];
+const penName = (pen) => pen.boxes.map((n) => `#${n}`).join('·');
+
+// one table per camera: a column per pen
+function makePenTables() {
+  splash.pens.forEach((pen, k) => { $('pen' + k).textContent = penName(pen); });
+  for (const name of ['drone', 'dog']) {
+    const head = splash.pens.map((pen, k) => `<th style="color:${PEN_COLOUR[k]}">${penName(pen)}</th>`).join('');
+    const rows = PEN_ROWS.map((label, r) => `<tr${r ? '' : ' class="big"'}><th>${label}</th>`
+      + splash.pens.map((_, k) => `<td id="${name}-${k}-${r}">—</td>`).join('') + '</tr>');
+    $(name + 'Pens').innerHTML = `<tr><th></th>${head}</tr>${rows.join('')}`;
+  }
+}
+
+// feeding probability and its parts of each pen for the frame this camera is showing
 function drawAnalysis(name) {
   const track = splash[name], t = timeOf(name), i = inVideo(name) ? frameAt(track, t) : -1;
-  $(name + 'Prob').textContent = i < 0 ? '—' : track.prob[i].toFixed(2);
-  $(name + 'State').textContent = i < 0 ? ''
-    : happens(track.shock, track.t[i]) ? '受驚' : happens(track.not_feeding, track.t[i]) ? '停止投餵' : '';
-  for (let k = 0; k < 3; k++) {
-    $(name + 'Part' + k).textContent = i < 0 ? '—' : track.parts[i][k].toFixed(2);
-    $(name + 'Bar' + k).style.width = i < 0 ? '0' : `${track.parts[i][k] * 100}%`;
-  }
+  track.pens.forEach((pen, k) => {
+    const values = i < 0 || pen.prob[i] === null ? ['—', '—', '—', '—', '—', i < 0 ? '' : '不在畫面']
+      : [pen.prob[i].toFixed(2), ...pen.parts[i].map((v) => v.toFixed(2)), pen.count[i],
+         happens(pen.shock, track.t[i]) ? '受驚' : happens(pen.not_feeding, track.t[i]) ? '停止投餵' : ''];
+    values.forEach((value, r) => { $(`${name}-${k}-${r}`).textContent = value; });
+  });
   $(name + 'Count').textContent = i < 0 ? '未錄影'
-    : `畫面中水花 ${track.count[i]} 塊　白色箱網 ${boxes[name].poly[frameAt(boxes[name], t)].length} 個`
-      + ` ${[...boxNumbers(name)].sort((a, b) => a - b).map((n) => '#' + n).join(' ')}`;
+    : `看到的白色箱子：${[...boxNumbers(name)].sort((a, b) => a - b).map((n) => '#' + n).join(' ') || '無'}`;
   drawHistory(name, Math.min(t, scene.cameras[name].duration));
 }
 
@@ -823,13 +843,14 @@ function bindControls() {
 async function init() {
   if (!gl) { fail('需要支援 WebGL 2 的瀏覽器'); return; }
   try {
-    const urls = ['/scene.json', '/cloud.ply', '/dog_cloud.ply', '/splash.json', '/boxes.json'];
+    const urls = ['/scene.json', '/cloud.ply', '/dog_cloud.ply', '/pens.json', '/boxes.json'];
     const responses = await Promise.all(urls.map((url) => fetch(url)));
     if (responses.some((r) => !r.ok)) throw new Error('地圖資料載入失敗');
     const [sceneResponse, cloudResponse, dogCloudResponse, splashResponse, boxResponse] = responses;
     scene = await sceneResponse.json();
     splash = await splashResponse.json();
     boxes = await boxResponse.json();
+    makePenTables();
     const mesh = makeMeshProgram();
     renderer = { cloud: loadCloud(await cloudResponse.arrayBuffer()), lines: makeLines(), mesh, dog: makeDog(mesh),
       cache: makeCache(),
