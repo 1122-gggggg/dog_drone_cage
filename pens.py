@@ -1,6 +1,7 @@
 """Splash and feeding in the two net pens nearest the robot dog, for one camera at a time.
 
-A pen is the water around the pair of white boxes at its middle. Its outline is put into each
+A pen is an outline on the water: the one marked by hand in calib/pens.json (mark_pens.py), or
+before that a rectangle around the pair of white boxes at its middle. Each outline is put into each
 camera's picture with the camera's pose; the splash inside it (from splash/splash_detect.py) is
 scored with the measures of splash/features.py, taking the pen as the net cage whose known area
 turns pixels into square metres. Used by build_viewer.py.
@@ -16,18 +17,49 @@ import pandas as pd
 from scipy.spatial.distance import cdist
 from scipy.spatial.transform import Rotation
 
-from paths import DATA, ROOT
+from paths import CALIB, DATA, ROOT
 from splash.features import NAMES, load_tables, measure, probabilities, stocking_factor
 
-PEN_M = (6.4, 7.0)  # along the line of its two boxes, across it (measured in the dense cloud)
+MARKED = CALIB / "pens.json"
+PEN_M = (6.4, 7.0)  # unmarked pens: along the line of its two boxes, across it
+CELL_M = 0.05  # of the lookup grid of a pen
 PEN_AREA = 49.0  # m^2 the splash model assumes for one net cage
 SPRAY_M = 0.3  # splashes reach this high above the water
 MIN_VISIBLE = 0.5  # of a pen has to be in the picture for the camera to score it
 SIZE, MASK = (640, 360), (320, 180)  # frames the outlines are given in; of the pen masks
 
 
-def nearest_pens(boxes: list, dog_poses: list) -> list:
-    """The two pens (pairs of boxes that are each other's nearest) closest to the dog."""
+def make_pen(ring: np.ndarray, boxes: list) -> dict:
+    """One pen from its outline on the map ((n, 2) east/north), with the white boxes inside it."""
+    contour = ring.astype(np.float32)
+    inside = [box["number"] for box in boxes if cv2.pointPolygonTest(contour, tuple(box["centre"]), False) >= 0]
+    origin = ring.min(0)
+    width, height = np.ceil((ring.max(0) - origin) / CELL_M).astype(int) + 1
+    grid = np.zeros((height, width), np.uint8)
+    cv2.fillPoly(grid, [np.round((ring - origin) / CELL_M).astype(np.int32)], 1)
+    rows, cols = np.nonzero(grid)
+    samples = origin + CELL_M * np.column_stack([cols, rows])
+    return {"boxes": inside, "ring": np.round(ring, 2).ravel().tolist(), "origin": origin, "grid": grid.astype(bool),
+            "samples": samples[::max(len(samples) // 225, 1)]}
+
+
+def contains(pen: dict, points: np.ndarray) -> np.ndarray:
+    """Which (n, 2) east/north points lie in the pen."""
+    cells = (points - pen["origin"]) / CELL_M + 0.5
+    size = pen["grid"].shape[::-1]
+    near = np.all((cells >= 0) & (cells < size), axis=1)
+    inside = np.zeros(len(points), bool)
+    column, row = cells[near].astype(int).T
+    inside[near] = pen["grid"][row, column]
+    return inside
+
+
+def load_pens(boxes: list, dog_poses: list) -> list:
+    """The pens marked by hand; without them the two pens (pairs of boxes that are each other's
+    nearest) closest to the dog."""
+    if MARKED.is_file():
+        return [make_pen(np.reshape(pen["ring"], (-1, 2)).astype(float), boxes)
+                for pen in json.loads(MARKED.read_text())["pens"]]
     centres = np.array([box["centre"] for box in boxes])
     apart = cdist(centres, centres)
     np.fill_diagonal(apart, np.inf)
@@ -42,8 +74,7 @@ def nearest_pens(boxes: list, dog_poses: list) -> list:
         across = np.array([-along[1], along[0]])
         corners = [middle + u * PEN_M[0] / 2 * along + v * PEN_M[1] / 2 * across
                    for u, v in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
-        pens.append({"boxes": [boxes[i]["number"], boxes[j]["number"]], "middle": middle,
-                     "axes": np.array([along, across]), "ring": np.round(np.ravel(corners), 2).tolist()})
+        pens.append(make_pen(np.array(corners), boxes))
     return pens
 
 
@@ -62,9 +93,7 @@ class View:
 
     def visible(self, pen: dict, rotation: Rotation, centre: np.ndarray) -> float:
         """The share of the pen's water that lies inside the picture."""
-        steps = np.linspace(-0.5, 0.5, 15)
-        u, v = np.meshgrid(steps * PEN_M[0], steps * PEN_M[1])
-        water = pen["middle"] + np.column_stack([u.ravel(), v.ravel()]) @ pen["axes"]
+        water = pen["samples"]
         cam = rotation.apply(np.column_stack([water, np.full(len(water), self.water_z)]) - centre)
         ahead = (cam[:, 2] > 0.3) & (np.abs(cam[:, 0]) < 1.2 * cam[:, 2]) & (np.abs(cam[:, 1]) < cam[:, 2])
         if not ahead.any():
@@ -78,9 +107,8 @@ class View:
         for height in (self.water_z, self.water_z + SPRAY_M):
             with np.errstate(divide="ignore", invalid="ignore"):
                 reach = (height - centre[2]) / world_rays[:, 2]
-                offset = centre[:2] + reach[:, None] * world_rays[:, :2] - pen["middle"]
-                local = offset @ pen["axes"].T
-                inside.append((reach > 0) & np.all(np.abs(local) <= np.array(PEN_M) / 2, axis=1))
+                hit = centre[:2] + reach[:, None] * world_rays[:, :2]
+                inside.append((reach > 0) & contains(pen, hit))
         full = lambda flat: cv2.resize(flat.reshape(MASK[1], MASK[0]).astype(np.uint8), SIZE,
                                        interpolation=cv2.INTER_NEAREST).astype(bool)
         water = full(inside[0])

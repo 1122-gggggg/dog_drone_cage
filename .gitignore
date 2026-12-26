@@ -7,3 +7,4 @@ splash/model/*.pth
 cage_seg/model/*.pt
 .venv*/
 /report
+/pen_marks

@@ -7,8 +7,8 @@ a map of its own video and moved into the drone map with align_dog.py. The drone
 East/North/Up metres with the drone GPS track, Z = 0 on the water. White cage boxes:
 cage_seg/segment.py results in <DATA>/boxes/<camera>; the drone's give every physical box its place
 and number on the map, and each camera's detections are matched to those numbers. Splash:
-splash/splash_detect.py results in <DATA>/splash/<camera>, analysed (pens.py) in the two net pens
-nearest the dog only.
+splash/splash_detect.py results in <DATA>/splash/<camera>, analysed (pens.py) only inside the two net
+pens marked in calib/pens.json (before marking: the two nearest the dog).
 
 Usage (engine python): build_viewer.py   (writes stream_viewer/)
 """
@@ -362,10 +362,10 @@ def prepare() -> None:
     videos = (("drone", DRONE_VIDEO), ("dog", DOG_VIDEO))
     seen = {name: box_detections(name, video) for name, video in videos}
     found = map_boxes(cast_outlines("drone", *seen["drone"], scene["cameras"]["drone"]["poses"], BOX_Z))
-    nearest = pens.nearest_pens(found, scene["cameras"]["dog"]["poses"])
-    wanted = {number for pen in nearest for number in pen["boxes"]}
+    marked = pens.load_pens(found, scene["cameras"]["dog"]["poses"])
+    wanted = {number for pen in marked for number in pen["boxes"]}
     boxes = {"map": [box for box in found if box["number"] in wanted]}
-    splash = {"pens": [{"boxes": pen["boxes"], "ring": pen["ring"]} for pen in nearest]}
+    splash = {"pens": [{"boxes": pen["boxes"], "ring": pen["ring"]} for pen in marked]}
     for name, video in videos:
         times, outlines = seen[name]
         poses = scene["cameras"][name]["poses"]
@@ -377,7 +377,7 @@ def prepare() -> None:
         start = datetime.strptime(f"2026-11-05 {DRONE_CLOCK}", "%Y-%m-%d %H:%M:%S") \
             + timedelta(seconds=scene["cameras"][name]["start"])
         lens = json.loads((CALIB / LENS_FILES[name]).read_text())
-        track = pens.analyse(name, video, times, poses, turns, nearest, lens, WATER_Z, start)
+        track = pens.analyse(name, video, times, poses, turns, marked, lens, WATER_Z, start)
         track["ground"] = cast_outlines(name, np.array(track["t"]), track["poly"], poses, WATER_Z)
         splash[name] = track
     scene["water_z"], scene["box_z"] = WATER_Z, BOX_Z
