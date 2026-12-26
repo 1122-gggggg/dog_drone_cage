@@ -4,4 +4,5 @@ __pycache__/
 /videos
 /stream_viewer/
 splash/model/*.pth
+cage_seg/model/*.pt
 .venv*/

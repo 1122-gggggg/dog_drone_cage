@@ -32,7 +32,8 @@
     .screen { position: relative; flex: 3 1 340px; align-self: flex-start; }
     video { display: block; width: 100%; max-height: 38vh; background: #000; border-radius: 6px; object-fit: contain; }
     .blank { position: absolute; inset: 0; display: none; place-items: center; background: #000; border-radius: 6px; color: #8fa4b9; font-size: 14px; }
-    .splash { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; mix-blend-mode: screen; }
+    .splash, .boxes { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+    .splash { mix-blend-mode: screen; }
     .pose { font: 12px/1.5 ui-monospace, monospace; color: #b8c7d6; padding-top: 3px; }
     footer { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 9px 14px; background: #111923; font-size: 13px; }
     button, select, input[type="number"] { color: #e6edf3; background: #1b2837; border: 1px solid #35485c; border-radius: 6px; padding: 5px 10px; }
@@ -52,6 +53,7 @@
         <div>點雲：空拍稠密建圖（DMap，11/05）</div>
         <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
         <div>水面水花：<span class="swatch" style="background:#35d0ba"></span>空拍機看到　<span class="swatch" style="background:#ffb454"></span>機器狗看到（填色藍→紅為投餵機率低→高）</div>
+        <div><span class="swatch" style="background:#ffe14d"></span>此刻看到的白色箱網</div>
         <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
       </div>
       <div id="error"></div>
@@ -64,6 +66,7 @@
           <div class="screen">
             <video id="drone" src="/drone.mp4" muted playsinline preload="auto"></video>
             <canvas class="splash" id="droneSplash" width="640" height="360"></canvas>
+            <canvas class="boxes" id="droneBoxes" width="640" height="360"></canvas>
             <div class="blank" id="droneBlank"></div>
           </div>
           <div class="analysis">
@@ -83,6 +86,7 @@
           <div class="screen">
             <video id="dog" src="/dog.mp4" muted playsinline preload="auto"></video>
             <canvas class="splash" id="dogSplash" width="640" height="360"></canvas>
+            <canvas class="boxes" id="dogBoxes" width="640" height="360"></canvas>
             <div class="blank" id="dogBlank"></div>
           </div>
           <div class="analysis">
@@ -116,6 +120,7 @@
     <label><input id="followDog" type="checkbox"> 跟隨機器狗</label>
     <label><input id="dogCloud" type="checkbox"> 機器狗點雲</label>
     <label><input id="showSplash" type="checkbox" checked> 水花</label>
+    <label><input id="showBoxes" type="checkbox" checked> 白色箱網</label>
     <span id="status">載入中…</span>
   </footer>
 <script type="module">
@@ -124,7 +129,7 @@ const canvas = $('map'), videos = { drone: $('drone'), dog: $('dog') };
 const gl = canvas.getContext('webgl2', { antialias: true });
 const colours = { drone: [1, 0.12, 0.12, 1], dog: [1, 0.12, 0.12, 1] };
 const DRONE_PIXEL_M = 0.033;  // largest metres per glyph pixel: farther out the drone symbol shrinks with the map
-let scene, splash, renderer, view, clock = 0, playing = false, last = null;
+let scene, splash, boxes, renderer, view, clock = 0, playing = false, last = null;
 
 function fail(message) {
   $('status').textContent = '錯誤';
@@ -469,58 +474,84 @@ function frameAt(track, t) {
   return lo;
 }
 
-// splash outlines over the video frame on screen, coloured by feeding probability
-const drawnSplash = {};
-function drawSplash(name) {
-  const track = splash[name], inside = inVideo(name);
-  const i = inside && $('showSplash').checked ? frameAt(track, videos[name].currentTime) : -1;
-  if (drawnSplash[name] === i) return;
-  drawnSplash[name] = i;
-  const context = $(name + 'Splash').getContext('2d');
+// outlines over the video frame on screen; redrawn only when the frame or the checkbox changes
+const drawnOutlines = {};
+function videoOutlines(name, kind, track, shown) {
+  const i = inVideo(name) && shown ? frameAt(track, videos[name].currentTime) : -1;
+  const id = name + kind;
+  if (drawnOutlines[id] === i) return null;
+  drawnOutlines[id] = i;
+  const context = $(id).getContext('2d');
   context.clearRect(0, 0, 640, 360);
-  if (i < 0 || !track.poly[i].length) return;
-  const score = track.prob[i] / 2;
-  context.fillStyle = `rgba(${Math.round(score * 255)}, 0, ${Math.round((1 - score) * 255)}, 0.6)`;
+  if (i < 0 || !track.poly[i].length) return null;
   context.beginPath();
   for (const ring of track.poly[i]) {
     context.moveTo(ring[0], ring[1]);
     for (let k = 2; k < ring.length; k += 2) context.lineTo(ring[k], ring[k + 1]);
     context.closePath();
   }
-  context.fill('evenodd');
+  return { context, i };
 }
 
+// splash coloured by feeding probability, white boxes outlined
+function drawVideoOverlays(name) {
+  const water = videoOutlines(name, 'Splash', splash[name], $('showSplash').checked);
+  if (water) {
+    water.context.fillStyle = splashColour(splash[name].prob[water.i], 0.6);
+    water.context.fill('evenodd');
+  }
+  const box = videoOutlines(name, 'Boxes', boxes[name], $('showBoxes').checked);
+  if (box) {
+    box.context.strokeStyle = BOX_COLOUR; box.context.lineWidth = 2;
+    box.context.stroke();
+  }
+}
+
+const BOX_COLOUR = '#ffe14d';
 const splashColour = (probability, alpha) => {
   const score = probability / 2;
   return `rgba(${Math.round(score * 255)}, 0, ${Math.round((1 - score) * 255)}, ${alpha})`;
 };
 
-// the splashes in each camera's frame on screen, where they lie on the water
-function drawMapSplash(viewProj, width, height) {
+// path of east/north rings lying at height z, as seen in the map view
+function mapRings(g, rings, z, m, width, height) {
+  g.beginPath();
+  for (const ring of rings) {
+    const points = [];
+    for (let k = 0; k < ring.length; k += 2) {
+      const x = ring[k], y = ring[k + 1], w = m[3]*x + m[7]*y + m[11]*z + m[15];
+      if (w < 0.3) break;  // behind the viewer: leave this outline out
+      points.push([((m[0]*x + m[4]*y + m[8]*z + m[12]) / w + 1) / 2 * width,
+                   (1 - (m[1]*x + m[5]*y + m[9]*z + m[13]) / w) / 2 * height]);
+    }
+    if (points.length * 2 < ring.length) continue;
+    g.moveTo(...points[0]);
+    for (const point of points.slice(1)) g.lineTo(...point);
+    g.closePath();
+  }
+}
+
+// the splashes and white boxes in each camera's frame on screen, where they lie on the water
+function drawMapOverlays(viewProj, width, height) {
   const overlay = $('mapSplash');
   if (overlay.width !== width || overlay.height !== height) { overlay.width = width; overlay.height = height; }
-  const g = overlay.getContext('2d'), m = viewProj, z = scene.water_z;
+  const g = overlay.getContext('2d');
   g.clearRect(0, 0, width, height);
-  if (!$('showSplash').checked) return;
+  g.lineWidth = 2;
   for (const [name, outline] of [['drone', '#35d0ba'], ['dog', '#ffb454']]) {
     if (!inVideo(name)) continue;
-    const track = splash[name], i = frameAt(track, videos[name].currentTime);
-    g.beginPath();
-    for (const ring of track.ground[i]) {
-      const points = [];
-      for (let k = 0; k < ring.length; k += 2) {
-        const x = ring[k], y = ring[k + 1], w = m[3]*x + m[7]*y + m[11]*z + m[15];
-        if (w < 0.3) break;  // behind the viewer: leave this outline out
-        points.push([((m[0]*x + m[4]*y + m[8]*z + m[12]) / w + 1) / 2 * width,
-                     (1 - (m[1]*x + m[5]*y + m[9]*z + m[13]) / w) / 2 * height]);
-      }
-      if (points.length * 2 < ring.length) continue;
-      g.moveTo(...points[0]);
-      for (const point of points.slice(1)) g.lineTo(...point);
-      g.closePath();
+    if ($('showSplash').checked) {
+      const track = splash[name], i = frameAt(track, videos[name].currentTime);
+      mapRings(g, track.ground[i], scene.water_z, viewProj, width, height);
+      g.fillStyle = splashColour(track.prob[i], 0.65); g.fill('evenodd');
+      g.strokeStyle = outline; g.stroke();
     }
-    g.fillStyle = splashColour(track.prob[i], 0.65); g.fill('evenodd');
-    g.strokeStyle = outline; g.lineWidth = 2; g.stroke();
+    if ($('showBoxes').checked) {
+      const track = boxes[name];
+      mapRings(g, track.ground[frameAt(track, videos[name].currentTime)], scene.box_z, viewProj, width, height);
+      g.fillStyle = 'rgba(255, 225, 77, 0.35)'; g.fill();
+      g.strokeStyle = BOX_COLOUR; g.stroke();
+    }
   }
 }
 
@@ -579,7 +610,8 @@ function drawAnalysis(name) {
     $(name + 'Part' + k).textContent = i < 0 ? '—' : track.parts[i][k].toFixed(2);
     $(name + 'Bar' + k).style.width = i < 0 ? '0' : `${track.parts[i][k] * 100}%`;
   }
-  $(name + 'Count').textContent = i < 0 ? '未錄影' : `畫面中水花 ${track.count[i]} 塊`;
+  $(name + 'Count').textContent = i < 0 ? '未錄影'
+    : `畫面中水花 ${track.count[i]} 塊　白色箱網 ${boxes[name].poly[frameAt(boxes[name], t)].length} 個`;
   drawHistory(name, Math.min(t, scene.cameras[name].duration));
 }
 
@@ -685,8 +717,8 @@ function render(now) {
 
   const drone = drawCamera('drone', viewProj), dog = drawCamera('dog', viewProj);
   drawBodies(drone, dog, viewProj, pixel);
-  drawMapSplash(viewProj, width, height);
-  for (const name of ['drone', 'dog']) { drawSplash(name); drawAnalysis(name); }
+  drawMapOverlays(viewProj, width, height);
+  for (const name of ['drone', 'dog']) { drawVideoOverlays(name); drawAnalysis(name); }
   if (document.activeElement !== $('timeline')) $('timeline').value = clock;
   $('time').textContent = `${wall(clock)}（${clock.toFixed(1)} s）`;
 }
@@ -743,11 +775,13 @@ function bindControls() {
 async function init() {
   if (!gl) { fail('需要支援 WebGL 2 的瀏覽器'); return; }
   try {
-    const responses = await Promise.all(['/scene.json', '/cloud.ply', '/dog_cloud.ply', '/splash.json'].map((url) => fetch(url)));
+    const urls = ['/scene.json', '/cloud.ply', '/dog_cloud.ply', '/splash.json', '/boxes.json'];
+    const responses = await Promise.all(urls.map((url) => fetch(url)));
     if (responses.some((r) => !r.ok)) throw new Error('地圖資料載入失敗');
-    const [sceneResponse, cloudResponse, dogCloudResponse, splashResponse] = responses;
+    const [sceneResponse, cloudResponse, dogCloudResponse, splashResponse, boxResponse] = responses;
     scene = await sceneResponse.json();
     splash = await splashResponse.json();
+    boxes = await boxResponse.json();
     const mesh = makeMeshProgram();
     renderer = { cloud: loadCloud(await cloudResponse.arrayBuffer()), lines: makeLines(), mesh, dog: makeDog(mesh),
       cache: makeCache(),
