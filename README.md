@@ -1,7 +1,7 @@
 # dog_drone_cage
 
 養殖箱網的空拍機＋機器狗（Unitree Go2）定位、水花偵測與白色箱網分割：用空拍影片建地圖，定位兩台相機，偵測兩支影片的水花並
-估計投餵機率、分割白色箱網，在網頁上按時間同步播放。
+估計投餵機率、分割空拍影片的白色箱網，在網頁上按時間同步播放。
 
 - 相機位姿（建圖）：[DMap](https://github.com/cvg/dmap)（[arXiv 2612.35478](https://arxiv.org/abs/2612.35478)，VGGT-Omega）。
 - 關鍵影格、EDM 三角化、稠密點雲、定位：[wulai-sfm-localization](https://github.com/1122-gggggg/wulai-sfm-localization)（submodule，固定版本）。
@@ -23,9 +23,9 @@
 
 畫面分成左右兩半，中間分隔線可拖曳（雙擊回到各一半）：
 
-- 左邊：3D 地圖、兩台相機，以及兩台相機此刻看到的水花（青框是空拍機、橘框是機器狗）和白色箱網（黃框）在水面上的位置。
-- 右邊：兩支影片的水花分析。影片疊上水花與白色箱網輪廓，旁邊是投餵機率、它的三個分項（強度、密度、塊數）、
-  水花塊數、白色箱網個數，以及到目前為止看到的投餵機率曲線（點曲線可跳到該時刻）。
+- 左邊：3D 地圖、兩台相機、兩台相機此刻看到的水花（青框是空拍機、橘框是機器狗），以及空拍機看到的白色箱網（黃框）。
+- 右邊：兩支影片的水花分析。影片疊上水花輪廓（空拍另有白色箱網），旁邊是投餵機率、它的三個分項（強度、密度、塊數）、
+  水花塊數（空拍另有白色箱網個數），以及到目前為止看到的投餵機率曲線（點曲線可跳到該時刻）。
 
 「水花」和「白色箱網」勾選框可分別關閉影片和地圖上的標示。
 
@@ -74,8 +74,8 @@ $PY sync_videos.py                      # 由狗畫面裡的空拍機重算兩�
 python3.11 -m venv .venv-splash && .venv-splash/bin/pip install -r splash/requirements.txt
 SP=.venv-splash/bin/python
 
-# 兩支可以同時跑
-$SP splash/splash_detect.py videos/P2560256.MP4 --out data/splash/drone &
+# 兩支可以同時跑；空拍影片加去反光
+$SP splash/splash_detect.py videos/P2560256.MP4 --filter-glare --out data/splash/drone &
 $SP splash/splash_detect.py videos/機器狗同時.mp4 --out data/splash/dog & wait
 
 $SP splash/feeding_class.py data/splash/drone --fps 23.981 --start-time "2026-11-05 14:42:59"
@@ -87,17 +87,16 @@ $PY build_viewer.py
 `summary.json`（投餵高峰、停止投餵、受驚時刻、趨勢斜率）與三張曲線圖。
 箱網面積、魚數、魚體重用 `--box-size`、`--fish-num`、`--fish-size` 指定（預設 49 m²、2500、0.4）。
 
-### 白色箱網分割
+### 白色箱網分割（空拍影片）
 
 和水花偵測用同一個 Python 環境：
 
 ```bash
-$SP cage_seg/segment.py videos/P2560256.MP4 --out data/boxes/drone &
-$SP cage_seg/segment.py videos/機器狗同時.mp4 --out data/boxes/dog & wait
+$SP cage_seg/segment.py videos/P2560256.MP4 --out data/boxes/drone
 $PY build_viewer.py
 ```
 
-預設只留信心值 0.5 以上的偵測（`--conf`）。`build_viewer.py` 另外丟掉超出地平線的偵測（船上人員的白衣服）。
+預設只留信心值 0.5 以上的偵測（`--conf`）。
 
 ### 從影片建地圖
 
@@ -133,9 +132,10 @@ $PY build_map.py dog $D        # data/out_dog/dog
 - 空拍機是用建圖用的同一支影片定位，成功率不代表精度；機器狗位置沒有外部量測可比對。
 - **投餵機率未針對這個場域校正。** 模型的機率分布與面積換算來自另一組固定視角的訓練資料；這裡是移動中的空拍機與甲板視角：
   空拍畫面同時看到多口箱網、狗畫面的「箱網」遮罩會包含船甲板，像素換算面積因此不準。曲線只適合看相對變化，不能當投餵量。
-- **空拍畫面的反光會被當成水花**，地圖上也會跟著標出來。
-- **白色箱網模型在機器狗視角大多偵測不到**：狗的相機貼近水面、隔著網子平視，和模型的訓練視角差很多。
-  空拍畫面的偵測投到地圖上，和點雲裡的白色箱體相差中位數 0.26 m。
+- **去反光只用在空拍影片**（`--filter-glare`：把密集的近白色亮點及周圍 34 px 從水花遮罩扣掉；門檻針對 640×360 調的）。
+  仍可能留下零星反光，緊鄰亮點的真水花也可能被一起扣掉。
+- 白色箱網只分割空拍影片（機器狗貼近水面平視，和模型的訓練視角差太多）。偵測結果投到地圖上，和點雲裡的白色箱體
+  相差中位數 0.26 m。
 - 地圖上的水花是把影片裡的輪廓從相機位姿投到水面（`build_viewer.py` 的 `WATER_Z`），不是實際量測。
   兩台相機同看一口箱網時，投影位置的差距中位數約 1 m；離相機越遠、視角越平越不準，超過 25 m 的不標。
 - `splash/splash_detect.py` 預設從第 0 幀開始偵測（`--start-frame` 可略過前段）。

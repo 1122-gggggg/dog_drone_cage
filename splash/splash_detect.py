@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Splash detection and feeding probability on one video (RF-DETR segmentation of net cage and splash).
 
-Usage (splash environment, see splash/requirements.txt): splash_detect.py VIDEO --out DIR
+Usage (splash environment, see splash/requirements.txt): splash_detect.py VIDEO --out DIR [--filter-glare]
 Writes <DIR>/flow_info.csv (raw splash features), flow_prob.csv (their probabilities),
 overlay.mp4 (640x360 preview) and frames.jsonl (per frame: feeding probability and splash
 outline in 640x360 pixels, for the viewer).
@@ -19,6 +19,28 @@ from rfdetr import RFDETRSegPreview
 
 MODEL = Path(__file__).resolve().parent / "model"
 SIZE = (640, 360)
+
+
+def filter_glare(frame_bgr, splash_mask):
+    """Exclude dense clusters of near-white glints at the 640x360 inference size."""
+    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+    bright = cv2.inRange(hsv, (0, 0, 245), (179, 15, 255))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(bright)
+    area = stats[:, cv2.CC_STAT_AREA]
+    # Ignore isolated pixels and large solid objects such as white floats.
+    # Cap each glint's contribution at 15 pixels so a few large spots cannot dominate.
+    weights = np.minimum(1.0, 15.0 / np.maximum(area, 1)).astype(np.float32)
+    weights[(area < 2) | (area >= 260)] = 0
+    weights[0] = 0
+    glints = weights[labels] * splash_mask
+    density = cv2.boxFilter(glints, cv2.CV_32F, (101, 101), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    dense = (glints > 0) & (density >= 185)
+    if not dense.any():
+        return splash_mask
+
+    # The model includes the water between highlights in the same splash region.
+    distance = cv2.distanceTransform((~dense).astype(np.uint8), cv2.DIST_L2, 5)
+    return splash_mask & (distance > 34)
 
 
 def splash_density_from_mask(splash_mask, gray, attention_f):
@@ -72,6 +94,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, default=MODEL / "checkpoint_best_total.pth")
     parser.add_argument("--start-frame", type=int, default=0, help="ignore splashes before this frame")
+    parser.add_argument("--filter-glare", action="store_true", help="suppress dense sun glints")
     # pool information
     parser.add_argument("--box-size", type=float, default=7 * 7, help="net cage area, m^2")
     parser.add_argument("--fish-num", type=float, default=2500)
@@ -98,6 +121,7 @@ def main() -> None:
 
     box_pixels, flow_pixels, intensity, densities, distances, num_splashes = [], [], [], [], [], []
     intensity_prob, density_prob, num_prob, cdf_arry = [], [], [], []
+    glare_pixels_removed = []
     frame_count = 0
     while True:
         ret, frame = cap.read()
@@ -115,16 +139,24 @@ def main() -> None:
         idx_1 = result.class_id == 1
 
         splash_mask = np.zeros((h, w), dtype=bool)
+        if np.any(idx_1) and frame_count >= args.start_frame:
+            splash_mask = np.any(result.mask[idx_1], axis=0)
+        if args.filter_glare:
+            raw_pixels = int(splash_mask.sum())
+            if raw_pixels:
+                splash_mask = filter_glare(frame_resized, splash_mask)
+            glare_pixels_removed.append(raw_pixels - int(splash_mask.sum()))
         box_nor = 0.0
         features = (0, 0, 0, 0, 0, 0)  # box pixels, flow ratio, intensity, density, distance, count
-        if np.any(idx_1) and frame_count >= args.start_frame and box_mask.any():
-            splash_mask = np.any(result.mask[idx_1], axis=0)
+        if splash_mask.any() and box_mask.any():
             box_nor = args.box_size / np.sum(box_mask)
             mask = splash_mask.astype(np.uint8)
             flow = np.sum(splash_mask) * box_nor
             p = 0 if flow == 0 else max(np.mean(attention_lut[gray[splash_mask]]) * flow * stocking, 0)
             density, dis, num_splash = splash_density_from_mask(mask, gray, attention_lut)
             features = (np.sum(box_mask), flow, p, max(density * stocking, 0), dis, num_splash)
+        else:
+            splash_mask = np.zeros((h, w), dtype=bool)
         for values, value in zip((box_pixels, flow_pixels, intensity, densities, distances, num_splashes), features):
             values.append(value)
 
@@ -157,14 +189,17 @@ def main() -> None:
     out.release()
     outlines.close()
 
-    pd.DataFrame({
+    info = pd.DataFrame({
         "flow_pixels_ratio": flow_pixels,
         "splash_density": densities,
         "splash_intensity": intensity,
         "box_pixels": box_pixels,
         "num_splashes": num_splashes,
         "mask_distance": distances,
-    }).to_csv(args.out / "flow_info.csv", index=False)
+    })
+    if args.filter_glare:
+        info["glare_pixels_removed"] = glare_pixels_removed
+    info.to_csv(args.out / "flow_info.csv", index=False)
     pd.DataFrame({
         "splash_intensity": intensity_prob,
         "splash_density": density_prob,

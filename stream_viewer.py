@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Show the drone and robot-dog videos, time-aligned, next to both cameras in the 3D map, with splash
-detection, feeding probability and white cage boxes on both.
+detection and feeding probability on both, and the white cage boxes the drone sees.
 
 Plays the finished data in stream_viewer/ (made by build_viewer.py): no GPU, no inference and
 no packages beyond Python 3.8+. Usage: python stream_viewer.py [--port 8020] [--no-browser]

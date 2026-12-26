@@ -5,8 +5,8 @@ Map: DMap camera poses + the engine's EDM points and MVSFormer++ dense cloud of 
 (build_map.py). Camera poses: the engine's `direct` localizer (localize.py); the dog is localized in
 a map of its own video and moved into the drone map with align_dog.py. The drone map is put in
 East/North/Up metres with the drone GPS track, Z = 0 on the water. Splash: splash/splash_detect.py
-and splash/feeding_class.py results in <DATA>/splash/<camera>. White cage boxes: cage_seg/segment.py
-results in <DATA>/boxes/<camera>.
+and splash/feeding_class.py results in <DATA>/splash/<camera>. White cage boxes, drone only:
+cage_seg/segment.py results in <DATA>/boxes/drone.
 
 Usage (engine python): build_viewer.py   (writes stream_viewer/)
 """
@@ -206,9 +206,8 @@ def camera_track(name: str, site_id: str, video: Path, scale, R, t) -> dict:
 
 
 def cast_outlines(name: str, times: np.ndarray, outlines: list, poses: list, height: float) -> list:
-    """Each frame's image outlines cast from its camera pose to a height over the water: pairs of
-    (image outline, east/north ring) for the outlines wholly below the horizon, which is where
-    anything on the water is seen from above; the ring is None beyond the range it can be placed at."""
+    """Each frame's image outlines cast from its camera pose to a height over the water, as
+    east/north rings; outlines that reach the horizon or lie too far to be placed are left out."""
     lens = json.loads((CALIB / LENS_FILES[name]).read_text())
     K, distortion = np.array(lens["raw_lens"]["K"]), np.array(lens["raw_lens"]["distortion"])
     pose = np.array([row[:8] for row in poses])
@@ -218,7 +217,7 @@ def cast_outlines(name: str, times: np.ndarray, outlines: list, poses: list, hei
         i = min(int(np.searchsorted(pose[:, 0], t)), len(pose) - 1)
         if i and t - pose[i - 1, 0] < pose[i, 0] - t:
             i -= 1
-        seen = []
+        rings = []
         if abs(pose[i, 0] - t) <= 0.5:
             centre, rotation = pose[i, 1:4], rotations[i]
             for outline in frame:
@@ -231,22 +230,20 @@ def cast_outlines(name: str, times: np.ndarray, outlines: list, poses: list, hei
                 if np.any(rays[:, 2] > -1e-3):
                     continue
                 points = centre[:2] + (height - centre[2]) / rays[:, 2:] * rays[:, :2]
-                near = np.all(np.linalg.norm(points - centre[:2], axis=1) < SPLASH_RANGE_M)
-                seen.append((outline, np.round(points, 2).ravel().tolist() if near else None))
-        cast.append(seen)
+                if np.all(np.linalg.norm(points - centre[:2], axis=1) < SPLASH_RANGE_M):
+                    rings.append(np.round(points, 2).ravel().tolist())
+        cast.append(rings)
     return cast
 
 
-def box_track(name: str, video: Path, poses: list) -> dict:
-    """The white boxes one camera saw: per frame their outlines in the picture and on the water.
-    Detections that reach above the horizon (white shirts on board) are not on the water."""
-    times = frame_times(video)
-    rows = [json.loads(line) for line in (DATA / "boxes" / name / "frames.jsonl").read_text().splitlines()]
+def box_track(poses: list) -> dict:
+    """The white boxes the drone saw: per frame their outlines in the picture and on the water."""
+    times = frame_times(DRONE_VIDEO)
+    rows = [json.loads(line) for line in (DATA / "boxes/drone/frames.jsonl").read_text().splitlines()]
     rows = rows[:len(times)]
-    cast = cast_outlines(name, times[:len(rows)], [r["poly"] for r in rows], poses, BOX_Z)
-    return {"t": np.round(times[:len(rows)], 3).tolist(),
-            "poly": [[outline for outline, _ in frame] for frame in cast],
-            "ground": [[ring for _, ring in frame if ring] for frame in cast]}
+    outlines = [r["poly"] for r in rows]
+    return {"t": np.round(times[:len(rows)], 3).tolist(), "poly": outlines,
+            "ground": cast_outlines("drone", times[:len(rows)], outlines, poses, BOX_Z)}
 
 
 def splash_track(name: str, video: Path, poses: list) -> dict:
@@ -261,10 +258,10 @@ def splash_track(name: str, video: Path, poses: list) -> dict:
     count = np.loadtxt(folder / "flow_info.csv", delimiter=",", skiprows=1)[:len(rows), 4]
     events = json.loads((folder / "summary.json").read_text())
     at = lambda frames: [round(float(times[f]), 3) for f in frames if f < len(times)]
-    cast = cast_outlines(name, times, [r["poly"] for r in rows], poses, WATER_Z)
+    outlines = [r["poly"] for r in rows]
     return {"t": np.round(times, 3).tolist(), "prob": [r["prob"] for r in rows],
             "parts": np.round(parts, 3).tolist(), "count": count.astype(int).tolist(),
-            "poly": [r["poly"] for r in rows], "ground": [[ring for _, ring in frame if ring] for frame in cast],
+            "poly": outlines, "ground": cast_outlines(name, times, outlines, poses, WATER_Z),
             **{key: at(events[key]) for key in ("peaks", "not_feeding", "shock")}}
 
 
@@ -302,7 +299,7 @@ def prepare() -> None:
     }
     videos = (("drone", DRONE_VIDEO), ("dog", DOG_VIDEO))
     splash = {name: splash_track(name, video, scene["cameras"][name]["poses"]) for name, video in videos}
-    boxes = {name: box_track(name, video, scene["cameras"][name]["poses"]) for name, video in videos}
+    boxes = box_track(scene["cameras"]["drone"]["poses"])
     scene["water_z"], scene["box_z"] = WATER_Z, BOX_Z
     (OUT / "scene.json").write_text(json.dumps(scene) + "\n")
     (OUT / "splash.json").write_text(json.dumps(splash, separators=(",", ":")) + "\n")
