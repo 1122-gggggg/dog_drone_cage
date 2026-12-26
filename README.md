@@ -10,6 +10,14 @@
 
 場域位置（澎湖）：約北緯 23.619°、東經 119.523°（取自空拍影片的 GPS，誤差數公尺以上）。
 
+## 線上看
+
+不用下載任何東西：**https://huggingface.co/spaces/hungchinlun/dog-drone-cage**
+（全螢幕版 https://hungchinlun-dog-drone-cage.static.hf.space/index.html）。第一次要載入約 300 MB。
+
+更新線上版：`HF_TOKEN=… python3 deploy_hf.py hungchinlun/dog-drone-cage`（需要 `huggingface_hub` 和已建好的 `stream_viewer/`；
+是公開的靜態 Space，任何人都能看影片和下載檔案）。
+
 ## 檔案下載
 
 程式在本 repo，大檔案放在 Google Drive，不用登入。大檔下載時 Google 提示「無法掃描病毒」，按「仍要下載」。
