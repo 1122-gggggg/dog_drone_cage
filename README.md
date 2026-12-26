@@ -1,7 +1,7 @@
 # dog_drone_cage
 
 養殖箱網的空拍機＋機器狗（Unitree Go2）定位、水花偵測與白色箱網分割：用空拍影片建地圖，定位兩台相機，偵測兩支影片的水花並
-估計投餵機率、分割空拍影片的白色箱網，在網頁上按時間同步播放。
+估計投餵機率、分割白色箱網，在網頁上按時間同步播放。
 
 - 相機位姿（建圖）：[DMap](https://github.com/cvg/dmap)（[arXiv 2612.35478](https://arxiv.org/abs/2612.35478)，VGGT-Omega）。
 - 關鍵影格、EDM 三角化、稠密點雲、定位：[wulai-sfm-localization](https://github.com/1122-gggggg/wulai-sfm-localization)（submodule，固定版本）。
@@ -10,10 +10,21 @@
 
 場域位置（澎湖）：約北緯 23.619°、東經 119.523°（取自空拍影片的 GPS，誤差數公尺以上）。
 
+## 檔案下載
+
+程式在本 repo，大檔案放在 Google Drive，不用登入。大檔下載時 Google 提示「無法掃描病毒」，按「仍要下載」。
+
+| 要做什麼 | 下載 | 大小 |
+|---|---|---|
+| 只看結果 | [定位檔案資料夾](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw) 的 `dog_drone_cage_viewer.zip` | 約 0.7 GB |
+| 重跑流程 | 同一資料夾的 `dog_drone_cage_files.zip`（已含原始影片與權重） | 約 2.4 GB |
+| 只要空拍原始影片 | [`P2560256.MP4`](https://drive.google.com/file/d/1DdjP-kJwBisjhYsGofdCvvq_IGUHJbw9/view) | 約 0.8 GB |
+| 只要機器狗原始影片 | [`機器狗同時.mp4`](https://drive.google.com/file/d/1GR6XqQsTiPOCd3IWwSB8TDnvuADHnSly/view) | 約 0.15 GB |
+| 只要空拍箱網分割權重 | [箱網分割模型資料夾](https://drive.google.com/drive/folders/1rR6hs-r3FUCehZDCvWAZQERiW0pSrJsp) 的 `whitebox-seg.pt`（`yolo26s-seg.pt` 本專案不用） | 約 23 MB |
+
 ## 只看結果（不用 GPU、不用重新推論）
 
-1. 到 [Google Drive 資料夾](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)
-   下載 `dog_drone_cage_viewer.zip`（不用登入）。Google 提示「無法掃描病毒」時按「仍要下載」。
+1. 下載 `dog_drone_cage_viewer.zip`（見上表）。
 2. 解壓整個 zip，進入 `dog_drone_cage_viewer/`：
    - Windows：雙擊 `start_windows.bat`
    - Linux／macOS：`bash start_linux_mac.sh`
@@ -23,9 +34,9 @@
 
 畫面分成左右兩半，中間分隔線可拖曳（雙擊回到各一半）：
 
-- 左邊：3D 地圖、兩台相機、兩台相機此刻看到的水花（空拍機紅色、機器狗紫色），以及空拍機看到的白色箱網（黃框）。
-- 右邊：兩支影片的水花分析。影片疊上水花輪廓（空拍另有白色箱網），旁邊是投餵機率、它的三個分項（強度、密度、塊數）、
-  水花塊數（空拍另有白色箱網個數），以及到目前為止看到的投餵機率曲線（點曲線可跳到該時刻）。
+- 左邊：3D 地圖、兩台相機，以及兩台相機此刻看到的水花（空拍機紅色、機器狗紫色）和白色箱網（黃框）。
+- 右邊：兩支影片的水花分析。影片疊上水花與白色箱網輪廓，旁邊是投餵機率、它的三個分項（強度、密度、塊數）、
+  水花塊數、白色箱網個數，以及到目前為止看到的投餵機率曲線（點曲線可跳到該時刻）。
 
 「水花」和「白色箱網」勾選框可分別關閉影片和地圖上的標示。
 
@@ -40,7 +51,7 @@ PY=wulai-sfm-localization/mapping/third_party/envs/engine/bin/python
 
 引擎的安裝腳本仍會裝 GlueMap（引擎啟動檢查需要），本專案不執行它。
 
-地圖、定位檔、權重與原始影片打包成 `dog_drone_cage_files.zip`，在[同一個雲端資料夾](https://drive.google.com/drive/folders/1Kilru1x8vpby-p2cWnA3VuMA3jl-o7mw)下載。
+地圖、定位檔、權重與原始影片打包成 `dog_drone_cage_files.zip`（見[檔案下載](#檔案下載)）。
 **安裝完成後**才在 repo 根目錄解壓（先解壓會讓安裝程式把 EDM 裝錯位置）：
 
 ```bash
@@ -50,10 +61,12 @@ unzip -o dog_drone_cage_files.zip -d .
 | zip 內路徑 | 內容 |
 |---|---|
 | `data/` | 空拍與機器狗的定位地圖、稠密點雲、逐幀定位結果、兩張地圖的對齊、水花與白色箱網結果 |
+| `data/dog_labels/` | 機器狗視角的白色箱網標註（labelme，影像＋`.json`＋`negatives.txt`） |
 | `videos/` | 空拍 `P2560256.MP4`、`機器狗同時.mp4` |
 | `wulai-sfm-localization/…` | BoQ 與 EDM 權重 |
 | `splash/model/checkpoint_best_total.pth` | 水花偵測權重 |
-| `cage_seg/model/whitebox-seg.pt` | 白色箱網分割權重 |
+| `cage_seg/model/whitebox-seg.pt` | 白色箱網分割權重（空拍） |
+| `cage_seg/model/whitebox-dog-seg.pt` | 白色箱網分割權重（機器狗視角微調） |
 
 ### 使用
 
@@ -87,16 +100,26 @@ $PY build_viewer.py
 `summary.json`（投餵高峰、停止投餵、受驚時刻、趨勢斜率）與三張曲線圖。
 箱網面積、魚數、魚體重用 `--box-size`、`--fish-num`、`--fish-size` 指定（預設 49 m²、2500、0.4）。
 
-### 白色箱網分割（空拍影片）
+### 白色箱網分割
 
-和水花偵測用同一個 Python 環境：
+和水花偵測用同一個 Python 環境。空拍和機器狗各用一個模型：
 
 ```bash
 $SP cage_seg/segment.py videos/P2560256.MP4 --out data/boxes/drone
+$SP cage_seg/segment.py videos/機器狗同時.mp4 --weights cage_seg/model/whitebox-dog-seg.pt --out data/boxes/dog
 $PY build_viewer.py
 ```
 
 預設只留信心值 0.5 以上的偵測（`--conf`）。
+
+機器狗模型是用 labelme 標註狗視角影格、從空拍模型微調的。重訓：
+
+```bash
+$SP cage_seg/finetune.py data/dog_labels --out runs/whitebox-dog   # 新模型在 runs/whitebox-dog/model.pt
+```
+
+標註資料夾放影像和 labelme 的 `.json`（標籤 `white_box`）。沒有 `.json` 的影像不使用；確定畫面裡沒有白色箱網的，
+檔名（不含副檔名）寫進資料夾裡的 `negatives.txt`。`--holdout <檔名…>` 保留指定影像只做評分。
 
 ### 從影片建地圖
 
@@ -135,8 +158,10 @@ $PY build_map.py dog $D        # data/out_dog/dog
 - **去反光**（`--filter-glare`：把密集的近白色亮點及周圍 34 px 從水花遮罩扣掉）的門檻是針對空拍畫面、640×360 調的。
   仍可能留下零星反光，緊鄰亮點的真水花也可能被一起扣掉。**機器狗畫面尤其明顯**：逆光下投餵水花本身就接近純白，
   會被當成反光扣掉一大塊。水花模型另外會把甲板上人員的淺色長褲當成水花。
-- 白色箱網只分割空拍影片（機器狗貼近水面平視，和模型的訓練視角差太多）。偵測結果投到地圖上，和點雲裡的白色箱體
-  相差中位數 0.26 m。
+- 機器狗的白色箱網模型只用 35 張影格訓練（20 張有標註、15 張沒有箱網），全部來自同一支影片：保留 4 張不訓練時
+  mask mAP50 0.97（原模型 0），但換場景、換天氣的表現沒有測過。
+- 空拍畫面的白色箱網偵測投到地圖上，和點雲裡的白色箱體相差中位數 0.26 m。機器狗貼近水面平視，投影高度差 0.1 m、
+  位置就差約 0.7 m；它的投影高度是用空拍看到的箱網位置校正的（校正後相差中位數約 0.2 m，不是獨立驗證）。
 - 地圖上的水花是把影片裡的輪廓從相機位姿投到水面（`build_viewer.py` 的 `WATER_Z`），不是實際量測。
   兩台相機同看一口箱網時，投影位置的差距中位數約 1 m；離相機越遠、視角越平越不準，超過 25 m 的不標。
 - `splash/splash_detect.py` 預設從第 0 幀開始偵測（`--start-frame` 可略過前段）。

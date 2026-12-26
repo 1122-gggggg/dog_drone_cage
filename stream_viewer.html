@@ -55,7 +55,7 @@
         <div>點雲：空拍稠密建圖（DMap，11/05）</div>
         <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
         <div>水花：<span class="swatch" style="background:#ff2828"></span>空拍機看到（紅）　<span class="swatch" style="background:#aa46ff"></span>機器狗看到（紫）</div>
-        <div><span class="swatch" style="background:#ffe14d"></span>空拍機此刻看到的白色箱網</div>
+        <div><span class="swatch" style="background:#ffe14d"></span>兩台相機此刻看到的白色箱網</div>
         <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
       </div>
       <div id="error"></div>
@@ -89,6 +89,7 @@
           <div class="screen">
             <video id="dog" src="/dog.mp4" muted playsinline preload="auto"></video>
             <canvas class="splash" id="dogSplash" width="640" height="360"></canvas>
+            <canvas class="boxes" id="dogBoxes" width="640" height="360"></canvas>
             <div class="blank" id="dogBlank"></div>
           </div>
           <div class="analysis">
@@ -495,14 +496,14 @@ function videoOutlines(name, kind, track, shown) {
   return { context, i };
 }
 
-// splash in the camera's colour; white boxes outlined (segmented on the drone video only)
+// splash in the camera's colour; white boxes outlined
 function drawVideoOverlays(name) {
   const water = videoOutlines(name, 'Splash', splash[name], $('showSplash').checked);
   if (water) {
     water.context.fillStyle = splashColour(name, 0.55);
     water.context.fill('evenodd');
   }
-  const box = name === 'drone' && videoOutlines(name, 'Boxes', boxes, $('showBoxes').checked);
+  const box = videoOutlines(name, 'Boxes', boxes[name], $('showBoxes').checked);
   if (box) {
     box.context.strokeStyle = BOX_COLOUR; box.context.lineWidth = 2;
     box.context.stroke();
@@ -546,8 +547,9 @@ function drawMapOverlays(viewProj, width, height) {
       g.fillStyle = splashColour(name, 0.65); g.fill('evenodd');
       g.strokeStyle = splashColour(name, 1); g.stroke();
     }
-    if (name === 'drone' && $('showBoxes').checked) {
-      mapRings(g, boxes.ground[frameAt(boxes, videos.drone.currentTime)], scene.box_z, viewProj, width, height);
+    if ($('showBoxes').checked) {
+      const track = boxes[name];
+      mapRings(g, track.ground[frameAt(track, videos[name].currentTime)], scene.box_z, viewProj, width, height);
       g.fillStyle = 'rgba(255, 225, 77, 0.35)'; g.fill();
       g.strokeStyle = BOX_COLOUR; g.stroke();
     }
@@ -609,8 +611,8 @@ function drawAnalysis(name) {
     $(name + 'Part' + k).textContent = i < 0 ? '—' : track.parts[i][k].toFixed(2);
     $(name + 'Bar' + k).style.width = i < 0 ? '0' : `${track.parts[i][k] * 100}%`;
   }
-  $(name + 'Count').textContent = i < 0 ? '未錄影' : `畫面中水花 ${track.count[i]} 塊` +
-    (name === 'drone' ? `　白色箱網 ${boxes.poly[frameAt(boxes, t)].length} 個` : '');
+  $(name + 'Count').textContent = i < 0 ? '未錄影'
+    : `畫面中水花 ${track.count[i]} 塊　白色箱網 ${boxes[name].poly[frameAt(boxes[name], t)].length} 個`;
   drawHistory(name, Math.min(t, scene.cameras[name].duration));
 }
 
