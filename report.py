@@ -6,7 +6,10 @@ The feeding strength is the splash model's feeding probability (0.5 intensity + 
 the pen and otherwise the dog's.
 
 Usage (engine python, after build_viewer.py): report.py [--out DIR]
-Writes DIR/report.md, strength.png and strength_per_second.csv.
+Also lists, per pen, the stretches in which the fish are still eating or the next feed can be
+given (feeding.py's rule).
+
+Writes DIR/report.md, strength.png, feeding.png and strength_per_second.csv.
 """
 import argparse
 import json
@@ -21,8 +24,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+import feeding
+
 ROOT = Path(__file__).resolve().parent
 CAMERAS = {"drone": "空拍", "dog": "機器狗"}
+ANSWERS = {feeding.FEED: ("可投料", "#2ecc71"), feeding.HOLD: ("不可投料", "#e0533d")}
 ADOPTED = "採用"
 STRONG, WEAK = 0.5, 0.2  # WEAK is splash/feeding_class.py's "not feeding" level
 WINDOW_S = 10  # of the strongest stretch
@@ -88,6 +94,28 @@ def plot(tables: list, names: list, start: datetime, path: Path) -> None:
     plt.close(figure)
 
 
+def plot_feeding(pens: dict, names: list, start: datetime, path: Path) -> None:
+    """Each camera's splash cover of each pen over the stretches of its answers."""
+    figure, axes = plt.subplots(len(names) * len(CAMERAS), 1, figsize=(15, 2.6 * len(names) * len(CAMERAS)),
+                                sharex=True)
+    at = lambda second: start + timedelta(seconds=int(second))
+    rows = [(k, name, camera, label) for k, name in enumerate(names) for camera, label in CAMERAS.items()]
+    for axis, (k, name, camera, label) in zip(axes, rows):
+        decision = pens[camera]["feeding"][k]
+        times = [at(s) for s in range(len(decision["cover"]))]
+        axis.plot(times, [np.nan if c is None else c * 100 for c in decision["cover"]], color="#333", linewidth=1.2)
+        for first, last, state in feeding.intervals(decision):
+            axis.axvspan(at(first), at(last + 1), color=ANSWERS[state][1], alpha=0.3, linewidth=0)
+        for level in ("low", "high"):
+            axis.axhline(feeding.RULE[level] * 100, color="#888", linestyle="--", linewidth=0.8)
+        axis.set_title(f"{name}・{label}（紅底＝不可投料，綠底＝可投料）")
+        axis.set_ylabel("水花覆蓋 %")
+    axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M:%S"))
+    figure.tight_layout()
+    figure.savefig(path, dpi=110)
+    plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=ROOT / "report")
@@ -103,11 +131,27 @@ def main() -> None:
     tables = [t.reindex(range(length)) for t in tables]
     args.out.mkdir(parents=True, exist_ok=True)
 
+    for k, table in enumerate(tables):
+        for camera, label in CAMERAS.items():
+            decision = pens[camera]["feeding"][k]
+            table[f"{label}水花覆蓋%"] = (pd.Series(decision["cover"], dtype=float) * 100).round(1)
+            table[f"{label}投料"] = pd.Series([ANSWERS[s][0] if s else "" for s in decision["state"]])
     joined = pd.concat({name: table for name, table in zip(names, tables)}, axis=1)
     joined.columns = [f"{name}_{column}" for name, column in joined.columns]
     joined.insert(0, "時間", [clock(s) for s in joined.index])
     joined.round(3).to_csv(args.out / "strength_per_second.csv", index=False, encoding="utf-8-sig")
     plot(tables, names, start, args.out / "strength.png")
+    plot_feeding(pens, names, start, args.out / "feeding.png")
+    timing, agreement = [], []
+    for k, name in enumerate(names):
+        for camera, label in CAMERAS.items():
+            timing += [[name, label, f"{clock(first)}–{clock(last)}", str(last - first + 1), ANSWERS[state][0]]
+                       for first, last, state in feeding.intervals(pens[camera]["feeding"][k])]
+        both = [(a, b) for a, b in zip(*(pens[camera]["feeding"][k]["state"] for camera in CAMERAS)) if a and b]
+        agreement.append([name, str(len(both)), f"{sum(a == b for a, b in both) / len(both):.0%}" if both else "—",
+                          str(sum((a, b) == (feeding.FEED, feeding.HOLD) for a, b in both)),
+                          str(sum((a, b) == (feeding.HOLD, feeding.FEED) for a, b in both))])
+    rule = feeding.RULE
 
     overall = [[name, label, *summary(table[label], clock)]
                for name, table in zip(names, tables) for label in (ADOPTED, *CAMERAS.values())]
@@ -136,6 +180,15 @@ def main() -> None:
         f"2026-11-05 {clock(0)}–{clock(length - 1)}。" + "；".join(boxes) + "。",
         "搶食強度是水花模型的投餵機率（0–1）＝ 0.5×強度 ＋ 0.3×密度 ＋ 0.2×塊數，每秒平均。"
         f"「強」指 ≥{STRONG}，「弱」指 ≤{WEAK}。",
+        "## 投料時機",
+        f"水花覆蓋率（水花佔箱網水面的比例）低於 {rule['low']:.0%} 持續 {rule['low_s']} 秒＝可投料；"
+        f"高於 {rule['high']:.0%} 持續 {rule['high_s']} 秒＝不可投料（魚還在吃）；兩者之間維持原判斷。"
+        "空拍與機器狗各自判斷，只用當下以前的畫面，可即時執行。",
+        "![投料時機](feeding.png)",
+        markdown(["箱網", "相機", "時間區間", "秒數", "判斷"], timing),
+        "### 兩台相機的判斷是否一致",
+        markdown(["箱網", "兩台都有判斷的秒數", "一致比例", "空拍可投／狗不可投（秒）", "空拍不可投／狗可投（秒）"], agreement),
+        "## 搶食強度曲線",
         "![搶食強度曲線](strength.png)",
         "## 整段統計",
         "「採用」＝空拍看得到該口時用空拍，否則用機器狗。",
@@ -146,6 +199,7 @@ def main() -> None:
         "## 兩台相機同時看到時的差異",
         markdown(["箱網", "同時看到秒數", "空拍平均", "機器狗平均", "差距中位數", "差超過 0.2 的時間"], both),
         "## 使用限制",
+        "- 投料門檻是依這一支影片的水花分布訂的，沒有實際投料紀錄可驗證；換場域、魚量或拍攝角度要重新確認。\n"
         "- 沒有人工標註的真值，數值只適合看相對變化，不能當投餵量。模型的機率分布來自另一組固定視角的資料。\n"
         "- 兩台相機的分數不一致，不要混著比。機器狗畫面沒有去反光，逆光時分數偏高；空拍有去反光，可能扣掉部分真水花。\n"
         "- 採用值在來源切換處可能跳動，跳動不代表魚的行為改變。\n"

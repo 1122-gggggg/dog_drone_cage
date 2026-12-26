@@ -145,7 +145,7 @@ def analyse(name: str, video, times: np.ndarray, poses: list, turns: list, pens:
     pose = np.array([row[:8] for row in poses])
     turned = np.array([i for i, turn in enumerate(turns[:count]) if turn is not None])
     splashes = []
-    per_pen = [{"area": [], "prob": [], "parts": [], "count": [], "measures": [], "scores": [], "shown": []}
+    per_pen = [{"area": [], "cover": [], "prob": [], "parts": [], "count": [], "measures": [], "scores": [], "shown": []}
                for _ in pens]
     cap = cv2.VideoCapture(str(video))
     for f in range(count):
@@ -171,6 +171,7 @@ def analyse(name: str, video, times: np.ndarray, poses: list, turns: list, pens:
         for pen, result, shown in zip(pens, per_pen, seen):
             if not shown:
                 result["area"].append([])
+                result["cover"].append(None)
                 result["prob"].append(None)
                 result["parts"].append(None)
                 result["count"].append(None)
@@ -181,6 +182,7 @@ def analyse(name: str, video, times: np.ndarray, poses: list, turns: list, pens:
             measures = measure(inside, gray, int(water.sum()), attention, PEN_AREA, stocking)
             scores = probabilities(measures, bin_edges, cdf_tables)
             result["area"].append(outlines(water, 2.0))
+            result["cover"].append(round(float(inside.sum() / max(water.sum(), 1)), 4))
             result["prob"].append(round(float(scores[3]), 4))
             result["parts"].append([round(float(s), 3) for s in scores[:3]])
             result["count"].append(int(measures[4]))

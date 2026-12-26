@@ -14,9 +14,18 @@
     #mapSplash { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     #divider { cursor: col-resize; background: #263241; touch-action: none; }
     #divider:hover, #divider:focus-visible { background: #35d0ba; outline: none; }
-    #legend { position: absolute; left: 12px; top: 10px; padding: 8px 10px; border: 1px solid #2c3b4c; border-radius: 8px; background: #0b1016cc; font-size: 12px; line-height: 1.8; }
-    .swatch { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
     #side { min-width: 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+    #feeding { display: grid; grid-template-columns: auto 1fr 1fr; gap: 8px; align-items: center; }
+    #feeding > strong { font-size: 13px; }
+    .feed { padding: 6px 10px; background: #0f1620; border: 2px solid #2a3542; border-radius: 8px; font-size: 12px; }
+    .feed h3 { margin: 0; font-size: 12px; }
+    .feed b { display: block; font-size: 20px; line-height: 1.5; }
+    .feed.hold { border-color: #e0533d; background: #2a1512; }
+    .feed.hold b { color: #ff7a63; }
+    .feed.feed-now { border-color: #2ecc71; background: #0f2a1a; }
+    .feed.feed-now b { color: #4ee68a; }
+    .feed span { color: #b8c7d6; }
+    .strip { display: block; width: 100%; height: 12px; margin-top: 5px; border-radius: 3px; cursor: pointer; }
     figure { margin: 0; }
     .view { display: flex; flex-wrap: wrap; gap: 8px; }
     .analysis { flex: 1 1 210px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; padding: 8px 10px; background: #0f1620; border-radius: 6px; font-size: 12px; }
@@ -45,20 +54,12 @@
     <section id="mapPanel">
       <canvas id="map"></canvas>
       <canvas id="mapSplash"></canvas>
-      <div id="legend">
-        <div><span class="swatch" style="background:#ff2020"></span>空拍機（相機圖樣：畫面框，紅線為最近 8 秒路徑）</div>
-        <div><span class="swatch" style="background:#ff2020"></span>機器狗（灰色 Go2，紅箭頭為朝向，紅線為最近 8 秒路徑）</div>
-        <div>點雲：空拍稠密建圖（DMap，11/05）</div>
-        <div><span class="swatch" style="background:#ff28e6"></span>機器狗自建點雲（勾選後顯示）</div>
-        <div>只分析最靠近機器狗的兩口箱網：<span class="swatch" style="background:#ff9f43"></span><span id="pen0"></span>　<span class="swatch" style="background:#4d8dff"></span><span id="pen1"></span></div>
-        <div>水花：<span class="swatch" style="background:#ff2828"></span>空拍機看到（紅）　<span class="swatch" style="background:#aa46ff"></span>機器狗看到（紫）</div>
-        <div>白色箱網（固定編號）：<span class="swatch" style="background:#ffe14d"></span>空拍看到　<span class="swatch" style="background:#22e0ff"></span>狗看到　<span class="swatch" style="background:#3cff6a"></span>兩台都看到</div>
-        <div>拖曳旋轉 · Shift／右鍵平移 · 滾輪縮放</div>
-      </div>
       <div id="error"></div>
     </section>
     <div id="divider" role="separator" aria-orientation="vertical" aria-label="調整地圖寬度" tabindex="0" title="拖曳調整寬度，雙擊回到各一半"></div>
     <aside id="side">
+      <div id="feeding"></div>
+      <div class="pose" id="rule"></div>
       <figure>
         <figcaption><b style="color:#ff5050">空拍機</b><span id="droneClock"></span></figcaption>
 
@@ -582,6 +583,23 @@ function drawMapBoxes(g, viewProj, width, height) {
   g.lineWidth = 2;
 }
 
+// 箱網1, 箱網2 above their pens, clear of the boxes and splashes inside
+function drawPenNames(g, viewProj, width, height) {
+  g.font = 'bold 22px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'bottom';
+  splash.pens.forEach((pen, k) => {
+    const corners = [];
+    for (let n = 0; n < pen.ring.length; n += 2) {
+      corners.push(mapPoint(pen.ring[n], pen.ring[n + 1], scene.water_z, viewProj, width, height));
+    }
+    if (corners.includes(null)) return;
+    const x = corners.reduce((sum, c) => sum + c[0], 0) / corners.length;
+    const y = Math.min(...corners.map((c) => c[1])) - 4;
+    g.lineWidth = 4; g.strokeStyle = '#000'; g.strokeText(`箱網${k + 1}`, x, y);
+    g.fillStyle = PEN_COLOUR[k]; g.fillText(`箱網${k + 1}`, x, y);
+  });
+  g.lineWidth = 2;
+}
+
 // the splashes in each camera's frame on screen, where they lie on the water, and the white boxes
 function drawMapOverlays(viewProj, width, height) {
   const overlay = $('mapSplash');
@@ -603,6 +621,7 @@ function drawMapOverlays(viewProj, width, height) {
     }
   }
   if ($('showBoxes').checked) drawMapBoxes(g, viewProj, width, height);
+  drawPenNames(g, viewProj, width, height);
 }
 
 // whether an event list (frame times) has an entry at this frame
@@ -658,12 +677,48 @@ const penName = (k) => `箱網${k + 1}`;
 
 // one table per camera: a column per pen
 function makePenTables() {
-  splash.pens.forEach((pen, k) => { $('pen' + k).textContent = `${penName(k)}（${pen.boxes.map((n) => `#${n}`).join('·')}）`; });
+  // one row of feeding advice per camera, one card per pen
+  $('feeding').innerHTML = [['drone', '空拍', '#ff5050'], ['dog', '機器狗', '#c07cff']].map(([name, label, colour]) =>
+    `<strong style="color:${colour}">${label}</strong>` + splash.pens.map((pen, k) =>
+      `<div class="feed" id="feed-${name}-${k}"><h3 style="color:${PEN_COLOUR[k]}">${penName(k)}</h3><b>—</b><span>—</span>`
+      + `<canvas class="strip" id="strip-${name}-${k}"></canvas></div>`).join('')).join('');
+  const rule = splash.rule;
+  $('rule').textContent = `水花覆蓋低於 ${rule.low * 100}% 持續 ${rule.low_s} 秒＝可投料；高於 ${rule.high * 100}% 持續 ${rule.high_s} 秒＝不可投料（魚還在吃）。兩台相機各自判斷；色條：紅＝不可投料，綠＝可投料。`;
   for (const name of ['drone', 'dog']) {
     const head = splash.pens.map((pen, k) => `<th style="color:${PEN_COLOUR[k]}">${penName(k)}</th>`).join('');
     const rows = PEN_ROWS.map((label, r) => `<tr${r ? '' : ' class="big"'}><th>${label}</th>`
       + splash.pens.map((_, k) => `<td id="${name}-${k}-${r}">—</td>`).join('') + '</tr>');
     $(name + 'Pens').innerHTML = `<tr><th></th>${head}</tr>${rows.join('')}`;
+  }
+}
+
+// each camera's answer for each pen at this moment, with the stretches of its answers so far
+const ANSWER = { feed: ['可投料', '#2ecc71', 'feed-now'], hold: ['不可投料', '#e0533d', 'hold'] };
+function drawFeeding() {
+  const end = Number($('timeline').max);
+  for (const name of ['drone', 'dog']) {
+    const recording = inVideo(name), at = scene.cameras[name].start + timeOf(name);  // second of the shared clock
+    splash[name].feeding.forEach((track, k) => {
+      const card = $(`feed-${name}-${k}`), now = Math.floor(at);
+      const state = recording ? track.state[now] ?? null : null, cover = recording ? track.cover[now] ?? null : null;
+      let since = now;
+      while (since > 0 && state !== null && track.state[since - 1] === state) since--;
+      card.className = `feed ${state ? ANSWER[state][2] : ''}`;
+      card.querySelector('b').textContent = state ? ANSWER[state][0] : !recording ? '未錄影' : cover === null ? '看不到' : '判斷中';
+      card.querySelector('span').textContent = cover === null ? '—'
+        : `水花覆蓋 ${(cover * 100).toFixed(1)}%${state ? `　已 ${now - since + 1} 秒` : ''}`;
+      const strip = $(`strip-${name}-${k}`), width = strip.clientWidth, height = strip.clientHeight;
+      if (!width) return;
+      if (strip.width !== width || strip.height !== height) { strip.width = width; strip.height = height; }
+      const g = strip.getContext('2d');
+      g.fillStyle = '#2a3542'; g.fillRect(0, 0, width, height);
+      for (let s = 0; s <= Math.min(clock, track.state.length - 1); s++) {
+        if (!track.state[s]) continue;
+        g.fillStyle = ANSWER[track.state[s]][1];
+        g.fillRect(s / end * width, 0, width / end + 0.5, height);
+      }
+      g.fillStyle = '#e6edf3'; g.fillRect(clock / end * width, 0, 1, height);
+    });
   }
 }
 
@@ -785,12 +840,14 @@ function render(now) {
   drawBodies(drone, dog, viewProj, pixel);
   drawMapOverlays(viewProj, width, height);
   for (const name of ['drone', 'dog']) { drawVideoOverlays(name); drawAnalysis(name); }
+  drawFeeding();
   if (document.activeElement !== $('timeline')) $('timeline').value = clock;
   $('time').textContent = `${wall(clock)}（${clock.toFixed(1)} s）`;
 }
 
 function bindControls() {
   $('play').onclick = () => { if (!playing && clock >= Number($('timeline').max)) clock = 0; setPlaying(!playing); };
+  $('feeding').onclick = (e) => { if (e.target.matches('.strip')) clock = e.offsetX / e.target.clientWidth * Number($('timeline').max); };
   $('timeline').oninput = (e) => { clock = Number(e.target.value); };
   $('site').onclick = () => preset('site');
   $('top').onclick = () => { view.pitch = 1.5; view.yaw = -Math.PI / 2; };

@@ -8,7 +8,8 @@ East/North/Up metres with the drone GPS track, Z = 0 on the water. White cage bo
 cage_seg/segment.py results in <DATA>/boxes/<camera>; the drone's give every physical box its place
 and number on the map, and each camera's detections are matched to those numbers. Splash:
 splash/splash_detect.py results in <DATA>/splash/<camera>, analysed (pens.py) only inside the two net
-pens marked in calib/pens.json (before marking: the two nearest the dog).
+pens marked in calib/pens.json (before marking: the two nearest the dog), with the feeding advice of
+feeding.py.
 
 Usage (engine python): build_viewer.py   (writes stream_viewer/)
 """
@@ -26,6 +27,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 from scipy.spatial.transform import Rotation
 
+import feeding
 import pens
 from paths import CALIB, DATA, DOG_MODEL, DOG_VIDEO, DRONE_MODEL, DRONE_VIDEO, ROOT
 
@@ -380,6 +382,11 @@ def prepare() -> None:
         track = pens.analyse(name, video, times, poses, turns, marked, lens, WATER_Z, start)
         track["ground"] = cast_outlines(name, np.array(track["t"]), track["poly"], poses, WATER_Z)
         splash[name] = track
+    starts = {name: camera["start"] for name, camera in scene["cameras"].items()}
+    length = max(int(splash[name]["t"][-1] + starts[name]) for name, _ in videos) + 1
+    for name, _ in videos:
+        splash[name]["feeding"] = [feeding.decide(splash[name], starts[name], k, length) for k in range(len(marked))]
+    splash["rule"] = feeding.RULE
     scene["water_z"], scene["box_z"] = WATER_Z, BOX_Z
     (OUT / "scene.json").write_text(json.dumps(scene) + "\n")
     (OUT / "pens.json").write_text(json.dumps(splash, separators=(",", ":")) + "\n")
